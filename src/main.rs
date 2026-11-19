@@ -1,17 +1,16 @@
-mod minifilter;
 mod ioctl;
-mod utils;
+mod minifilter;
 mod usafe;
+mod utils;
 
 use crate::usafe::UsafeClient;
 use std::env;
 
 fn main() {
-    crossterm::execute!(
+    let _ = crossterm::execute!(
         std::io::stdout(),
         crossterm::style::SetForegroundColor(crossterm::style::Color::Magenta)
-    )
-        .expect("Failed to set foreground color");
+    );
 
     println!(
         r#"
@@ -42,8 +41,13 @@ fn main() {
     );
 
     // param 1 : BYOVD Driver sys
-    let args: Vec<String> = env::args().collect();
-    let raw_driver_name = &args[1];
+    let args: Vec<String> = env::args().skip(1).collect();
+    if args.len() != 2 {
+        println!("[!] Usage: BYOVD_RESEARCH.exe <driver-name> <PID>");
+        return;
+    }
+
+    let raw_driver_name = &args[0];
     let driver_file_name = if raw_driver_name.ends_with(".sys") {
         raw_driver_name.clone()
     } else {
@@ -71,7 +75,7 @@ fn main() {
     }
 
     // param 2
-    let target_pid: u32 = match args[2].parse() {
+    let target_pid: u32 = match args[1].parse() {
         Ok(pid) => pid,
         Err(_) => {
             println!("[!] Invalid PID");

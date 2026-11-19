@@ -2,6 +2,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::ptr::{null, null_mut};
 
+use crate::utils::{to_wide_bytes, to_wide_chars};
 use windows_sys::Win32::Foundation::{ERROR_SERVICE_EXISTS, ERROR_SUCCESS, GetLastError};
 use windows_sys::Win32::System::Registry::{
     HKEY, HKEY_LOCAL_MACHINE, KEY_WRITE, REG_DWORD, REG_OPTION_NON_VOLATILE, REG_SZ, RegCloseKey,
@@ -14,7 +15,6 @@ use windows_sys::Win32::System::Services::{
     SERVICE_ERROR_NORMAL, SERVICE_FILE_SYSTEM_DRIVER, SERVICE_START_TYPE, SERVICE_STATUS,
     SERVICE_SYSTEM_START, StartServiceW,
 };
-use crate::utils::{to_wide_bytes, to_wide_chars};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StartType {
@@ -66,12 +66,11 @@ impl MinifilterConfig {
             start_type: StartType::Demand,
         }
     }
-    
+
     pub fn with_start_type(mut self, start_type: StartType) -> Self {
         self.start_type = start_type;
         self
     }
-    
 }
 
 struct ScHandleGuard(SC_HANDLE);
@@ -325,4 +324,3 @@ impl MinifilterManager {
         Ok(())
     }
 }
-

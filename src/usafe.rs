@@ -1,6 +1,6 @@
 use crate::minifilter::{MinifilterConfig, MinifilterManager, StartType};
-use std::io;
 use crate::utils::*;
+use std::io;
 use std::path::Path;
 use std::ptr::{null, null_mut};
 use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, S_OK};
@@ -11,14 +11,13 @@ use windows_sys::Win32::Storage::InstallableFileSystems::{
 use aes::Aes256;
 use aes::cipher::{BlockCipherEncrypt, KeyInit};
 
-
 const PORT_NAME: &str = "\\{39341D19-B97D-4969-ADCE-4C7E934FDF49}";
 
 const AES_KEY: &[u8; 32] = b"UOv&NoA&C&OkWRh%Ezp4OgRX_ke$R4QH";
 
 /// Encrypt data using AES-256 in ECB mode with PKCS#7 padding.
 fn aes_encrypt(data: &[u8]) -> Vec<u8> {
-    let cipher = Aes256::new_from_slice(AES_KEY).unwrap();
+    let cipher = Aes256::new(AES_KEY.into());
 
     let pos = data.len();
     let rem = 16 - (pos % 16);
@@ -26,18 +25,18 @@ fn aes_encrypt(data: &[u8]) -> Vec<u8> {
     let mut buf = vec![0u8; pos + rem];
     buf[..pos].copy_from_slice(data);
 
-    for i in pos..buf.len() {
-        buf[i] = rem as u8;
+    for byte in buf.iter_mut().skip(pos) {
+        *byte = rem as u8;
     }
 
-    for chunk in buf.chunks_exact_mut(16) {
-        let block = chunk.try_into().unwrap();
-        cipher.encrypt_block(block);
+    let (blocks, remainder) = buf.as_chunks_mut::<16>();
+    debug_assert!(remainder.is_empty());
+    for block in blocks {
+        cipher.encrypt_block(block.into());
     }
 
     buf
 }
-
 
 pub struct UsafeClient {
     driver_manager: MinifilterManager,
@@ -56,13 +55,13 @@ impl UsafeClient {
         }
 
         // Install and start the driver
-        let config = MinifilterConfig::new(service_name, path, "220000")
-            .with_start_type(StartType::Demand);
+        let config =
+            MinifilterConfig::new(service_name, path, "220000").with_start_type(StartType::Demand);
         let driver_manager = MinifilterManager::new(config);
 
         driver_manager.install()?;
         if let Err(e) = driver_manager.start() {
-            // 1056 = ERROR_SERVICE_ALREADY_RUNNING 
+            // 1056 = ERROR_SERVICE_ALREADY_RUNNING
             // If the service is already running, we can ignore this error and proceed to connect to the driver.
             if e.raw_os_error() != Some(1056) {
                 let _ = driver_manager.uninstall();
@@ -74,7 +73,7 @@ impl UsafeClient {
         match Self::connect_and_handshake() {
             Ok(h_port) => Ok(Self {
                 driver_manager,
-                h_port
+                h_port,
             }),
             Err(e) => {
                 let _ = driver_manager.uninstall();
@@ -161,11 +160,7 @@ impl UsafeClient {
 
     /// Send raw data to the driver and receive a response.
     /// The input data is encrypted using AES-256 before sending.
-    fn send_raw(
-        h_port: HANDLE,
-        input: &[u8],
-        out_cap: usize,
-    ) -> (i32, Vec<u8>) {
+    fn send_raw(h_port: HANDLE, input: &[u8], out_cap: usize) -> (i32, Vec<u8>) {
         // Encrypt the input data using AES-256 before sending it to the driver
         let cipher = aes_encrypt(input);
         let mut out_buf = vec![0u8; out_cap];
@@ -191,7 +186,6 @@ impl UsafeClient {
     }
 }
 
-
 /// Drop implementation for UsafeClient to ensure proper cleanup of resources.
 impl Drop for UsafeClient {
     fn drop(&mut self) {
@@ -209,4 +203,3 @@ impl Drop for UsafeClient {
         }
     }
 }
-
