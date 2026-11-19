@@ -1,0 +1,22 @@
+[package]
+name = "BYOVD_RESEARCH"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+crossterm = "0.29.0"
+windows-sys = {
+    version = "0.61.2",
+    features = [
+        "Win32_Foundation",
+        "Win32_Storage_FileSystem",
+        "Win32_System_IO",
+        "Win32_System_LibraryLoader",
+        "Win32_System_Threading",
+        "Win32_Security",
+        "Win32_System",
+        "Win32_System_Registry",
+        "Win32_System_Services",
+        "Win32_Storage_InstallableFileSystems"
+    ] }
+aes = "0.9.4"
