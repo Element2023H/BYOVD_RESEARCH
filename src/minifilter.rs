@@ -2,38 +2,19 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::ptr::{null, null_mut};
 
-use crate::utils::{to_wide_bytes, to_wide_chars};
+use crate::utils::{
+    open_sc_manager, open_service, start_service, stop_service, to_wide_bytes, to_wide_chars,
+    ScHandleGuard, StartType,
+};
 use windows_sys::Win32::Foundation::{ERROR_SERVICE_EXISTS, ERROR_SUCCESS, GetLastError};
 use windows_sys::Win32::System::Registry::{
-    HKEY, HKEY_LOCAL_MACHINE, KEY_WRITE, REG_DWORD, REG_OPTION_NON_VOLATILE, REG_SZ, RegCloseKey,
-    RegCreateKeyExW, RegDeleteTreeW, RegSetValueExW,
+    HKEY, HKEY_LOCAL_MACHINE, KEY_WRITE, REG_DWORD, REG_OPTION_NON_VOLATILE, REG_SZ,
+    RegCloseKey, RegCreateKeyExW, RegDeleteTreeW, RegSetValueExW,
 };
 use windows_sys::Win32::System::Services::{
-    ChangeServiceConfigW, CloseServiceHandle, ControlService, CreateServiceW, DeleteService,
-    OpenSCManagerW, OpenServiceW, SC_HANDLE, SC_MANAGER_ALL_ACCESS, SERVICE_ALL_ACCESS,
-    SERVICE_AUTO_START, SERVICE_BOOT_START, SERVICE_CONTROL_STOP, SERVICE_DEMAND_START,
-    SERVICE_ERROR_NORMAL, SERVICE_FILE_SYSTEM_DRIVER, SERVICE_START_TYPE, SERVICE_STATUS,
-    SERVICE_SYSTEM_START, StartServiceW,
+    ChangeServiceConfigW, CreateServiceW, DeleteService, SERVICE_ALL_ACCESS,
+    SERVICE_ERROR_NORMAL, SERVICE_FILE_SYSTEM_DRIVER,
 };
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum StartType {
-    Boot,
-    System,
-    Auto,
-    Demand,
-}
-
-impl From<StartType> for SERVICE_START_TYPE {
-    fn from(val: StartType) -> Self {
-        match val {
-            StartType::Boot => SERVICE_BOOT_START,
-            StartType::System => SERVICE_SYSTEM_START,
-            StartType::Auto => SERVICE_AUTO_START,
-            StartType::Demand => SERVICE_DEMAND_START,
-        }
-    }
-}
 
 #[derive(Debug, Clone)]
 pub struct MinifilterConfig {
@@ -73,18 +54,6 @@ impl MinifilterConfig {
     }
 }
 
-struct ScHandleGuard(SC_HANDLE);
-
-impl Drop for ScHandleGuard {
-    fn drop(&mut self) {
-        if !self.0.is_null() {
-            unsafe {
-                CloseServiceHandle(self.0);
-            }
-        }
-    }
-}
-
 pub struct MinifilterManager {
     config: MinifilterConfig,
 }
@@ -94,22 +63,16 @@ impl MinifilterManager {
         Self { config }
     }
 
-    /// Registers the driver service and writes its Minifilter registry entries.
     pub fn install(&self) -> io::Result<()> {
         let svc_name_w = to_wide_chars(&self.config.service_name);
         let display_name = to_wide_chars(&self.config.display_name);
-        let bin_path_str = self.config.driver_path.to_string_lossy();
-        let bin_path_w = to_wide_chars(&bin_path_str);
+        let bin_path_w = to_wide_chars(&self.config.driver_path.to_string_lossy());
         let group_w = to_wide_chars(&self.config.load_order_group);
 
-        unsafe {
-            let sc_manager = OpenSCManagerW(null(), null(), SC_MANAGER_ALL_ACCESS);
-            if sc_manager.is_null() {
-                return Err(io::Error::last_os_error());
-            }
-            let sc_manager = ScHandleGuard(sc_manager);
+        let sc_manager = open_sc_manager()?;
 
-            let mut service = CreateServiceW(
+        unsafe {
+            let service = CreateServiceW(
                 sc_manager.0,
                 svc_name_w.as_ptr(),
                 display_name.as_ptr(),
@@ -125,107 +88,52 @@ impl MinifilterManager {
                 null(),
             );
 
-            if service.is_null() {
+            if !service.is_null() {
+                let _guard = ScHandleGuard(service);
+            } else {
                 let err = GetLastError();
-                if err == ERROR_SERVICE_EXISTS {
-                    service = OpenServiceW(sc_manager.0, svc_name_w.as_ptr(), SERVICE_ALL_ACCESS);
-                    if service.is_null() {
-                        return Err(io::Error::last_os_error());
-                    }
-                    let ok = ChangeServiceConfigW(
-                        service,
-                        SERVICE_FILE_SYSTEM_DRIVER,
-                        self.config.start_type.into(),
-                        SERVICE_ERROR_NORMAL,
-                        bin_path_w.as_ptr(),
-                        group_w.as_ptr(),
-                        null_mut(),
-                        null(),
-                        null(),
-                        null(),
-                        display_name.as_ptr(),
-                    );
-                    if ok == 0 {
-                        let e = io::Error::last_os_error();
-                        CloseServiceHandle(service);
-                        return Err(e);
-                    }
-                } else {
+                if err != ERROR_SERVICE_EXISTS {
                     return Err(io::Error::from_raw_os_error(err as i32));
                 }
-            }
 
-            let _service_guard = ScHandleGuard(service);
+                let service = open_service(sc_manager.0, &self.config.service_name)?;
+                let ok = ChangeServiceConfigW(
+                    service.0,
+                    SERVICE_FILE_SYSTEM_DRIVER,
+                    self.config.start_type.into(),
+                    SERVICE_ERROR_NORMAL,
+                    bin_path_w.as_ptr(),
+                    group_w.as_ptr(),
+                    null_mut(),
+                    null(),
+                    null(),
+                    null(),
+                    display_name.as_ptr(),
+                );
+                if ok == 0 {
+                    return Err(io::Error::last_os_error());
+                }
+            }
         }
 
         self.write_registry()
     }
 
-    /// Starts the registered driver service.
     pub fn start(&self) -> io::Result<()> {
-        let svc_name_w = to_wide_chars(&self.config.service_name);
-        unsafe {
-            let sc_manager = OpenSCManagerW(null(), null(), SC_MANAGER_ALL_ACCESS);
-            if sc_manager.is_null() {
-                return Err(io::Error::last_os_error());
-            }
-            let sc_manager = ScHandleGuard(sc_manager);
-
-            let service = OpenServiceW(sc_manager.0, svc_name_w.as_ptr(), SERVICE_ALL_ACCESS);
-            if service.is_null() {
-                return Err(io::Error::last_os_error());
-            }
-            let service = ScHandleGuard(service);
-
-            if StartServiceW(service.0, 0, null()) == 0 {
-                return Err(io::Error::last_os_error());
-            }
-        }
-        Ok(())
+        start_service(&self.config.service_name)
     }
 
-    /// Stops the driver service.
     pub fn stop(&self) -> io::Result<()> {
-        let svc_name_w = to_wide_chars(&self.config.service_name);
-        unsafe {
-            let sc_manager = OpenSCManagerW(null(), null(), SC_MANAGER_ALL_ACCESS);
-            if sc_manager.is_null() {
-                return Err(io::Error::last_os_error());
-            }
-            let sc_manager = ScHandleGuard(sc_manager);
-
-            let service = OpenServiceW(sc_manager.0, svc_name_w.as_ptr(), SERVICE_ALL_ACCESS);
-            if service.is_null() {
-                return Err(io::Error::last_os_error());
-            }
-            let service = ScHandleGuard(service);
-
-            let mut status: SERVICE_STATUS = std::mem::zeroed();
-            if ControlService(service.0, SERVICE_CONTROL_STOP, &mut status) == 0 {
-                return Err(io::Error::last_os_error());
-            }
-        }
-        Ok(())
+        stop_service(&self.config.service_name)
     }
 
-    /// Stops and uninstalls the driver.
     pub fn uninstall(&self) -> io::Result<()> {
         let _ = self.stop();
 
-        let svc_name_w = to_wide_chars(&self.config.service_name);
+        let sc_manager = open_sc_manager()?;
+        let service = open_service(sc_manager.0, &self.config.service_name)?;
+
         unsafe {
-            let sc_manager = OpenSCManagerW(null(), null(), SC_MANAGER_ALL_ACCESS);
-            if sc_manager.is_null() {
-                return Err(io::Error::last_os_error());
-            }
-            let sc_manager = ScHandleGuard(sc_manager);
-
-            let service = OpenServiceW(sc_manager.0, svc_name_w.as_ptr(), SERVICE_ALL_ACCESS);
-            if service.is_null() {
-                return Err(io::Error::last_os_error());
-            }
-            let service = ScHandleGuard(service);
-
             if DeleteService(service.0) == 0 {
                 return Err(io::Error::last_os_error());
             }
@@ -243,6 +151,7 @@ impl MinifilterManager {
     }
 
     fn write_registry(&self) -> io::Result<()> {
+        // Keep your original implementation as is.
         let instances_subkey = format!(
             r"SYSTEM\CurrentControlSet\Services\{}\Instances",
             self.config.service_name
@@ -295,6 +204,7 @@ impl MinifilterManager {
             if status2 != ERROR_SUCCESS {
                 return Err(io::Error::from_raw_os_error(status2 as i32));
             }
+
             let altitude_data = to_wide_bytes(&self.config.altitude);
             let res2 = RegSetValueExW(
                 key_detail,
@@ -304,6 +214,7 @@ impl MinifilterManager {
                 altitude_data.as_ptr(),
                 altitude_data.len() as u32,
             );
+
             let flags_bytes = self.config.flags.to_le_bytes();
             let res3 = RegSetValueExW(
                 key_detail,
@@ -314,6 +225,7 @@ impl MinifilterManager {
                 flags_bytes.len() as u32,
             );
             RegCloseKey(key_detail);
+
             if res2 != ERROR_SUCCESS {
                 return Err(io::Error::from_raw_os_error(res2 as i32));
             }

@@ -1,5 +1,5 @@
-use crate::minifilter::{MinifilterConfig, MinifilterManager, StartType};
-use crate::utils::*;
+use crate::minifilter::{MinifilterConfig, MinifilterManager};
+use crate::utils::{to_wide_chars, StartType};
 use std::io;
 use std::path::Path;
 use std::ptr::{null, null_mut};

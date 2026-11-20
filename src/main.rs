@@ -2,9 +2,11 @@ mod ioctl;
 mod minifilter;
 mod usafe;
 mod utils;
+mod monprocessex;
 
 use crate::usafe::UsafeClient;
 use std::env;
+use crate::monprocessex::MonProcessEX;
 
 fn main() {
     let _ = crossterm::execute!(
@@ -83,18 +85,43 @@ fn main() {
         }
     };
 
-    // Create a new UsafeClient instance, which installs and starts the driver, then connects to the communication port.
-    let client = match UsafeClient::new(service_name, &driver_path) {
-        Ok(c) => c,
-        Err(e) => {
-            println!("[!] Failed to initialize USafe client: {}", e);
-            return;
-        }
-    };
+    if driver_file_name.eq_ignore_ascii_case("usafe.sys") {
+        // Create a new UsafeClient instance, which installs and starts the driver, then connects to the communication port.
+        let client = match UsafeClient::new(service_name, &driver_path) {
+            Ok(c) => c,
+            Err(e) => {
+                println!("[!] Failed to initialize USafe client: {}", e);
+                return;
+            }
+        };
 
-    // Kill the target process by its PID using the UsafeClient.
-    match client.kill_process(target_pid) {
-        Ok(_) => println!("[+] Successfully killed PID {}", target_pid),
-        Err(e) => println!("[!] {}", e),
+        // Kill the target process by its PID using the UsafeClient.
+        match client.kill_process(target_pid) {
+            Ok(_) => println!("[+] Successfully killed PID {}", target_pid),
+            Err(e) => println!("[!] {}", e),
+        }
+    }
+    else if driver_file_name.eq_ignore_ascii_case("MonProcessEX.sys"){ 
+        let client = match MonProcessEX::new(&driver_path){
+            Ok(c) => c,
+            Err(e) => {
+                println!("[!] Failed to initialize MonProcessEX client: {}", e);
+                return;
+            }
+        };
+        
+        match client.kill_process(target_pid) {
+            Ok(_) => {
+                println!("[+] Successfully killed PID {}", target_pid);
+            }
+            Err(_) => {
+                println!("[!] Failed to kill process target pid: {}", target_pid);
+            }
+        }
+        
+    }
+    else {
+        println!("[!] Unsupported driver: {}, only usafe.sys is supported", driver_file_name);
+        return;
     }
 }
