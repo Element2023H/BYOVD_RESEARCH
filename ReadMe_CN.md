@@ -39,4 +39,4 @@ BYOVD_RESEARCH 是一个面向 Windows 的 Rust 代码库，用于研究与特�
 
 ## 许可证
 
-本仓库未声明许可证。除非版权持有人另行授权，否则保留所有权利。
+本项目采用 GNU Affero 通用公共许可证第 3 版（AGPL-3.0）。完整许可证文本请参阅 [`LICENSE`](LICENSE)。

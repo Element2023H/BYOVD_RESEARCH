@@ -39,4 +39,4 @@ The code uses Windows APIs for service control, registry configuration, minifilt
 
 ## License
 
-No license is specified in this repository. All rights are reserved unless the copyright holder grants permission.
+This project is licensed under the GNU Affero General Public License v3.0 (AGPL-3.0). See [`LICENSE`](LICENSE) for the full license text.
