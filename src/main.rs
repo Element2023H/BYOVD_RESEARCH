@@ -1,11 +1,16 @@
-mod filelock;
-mod ioctl;
-mod kvcore;
-mod minifilter;
 mod monprocessex;
+mod error;
+mod minifilter;
 mod usafe;
+mod ioctl;
+
 mod utils;
+
+mod filelock;
+
 mod filterport;
+
+mod kvcore;
 
 use crate::filelock::FileLockClient;
 use crate::kvcore::KvCoreClient;

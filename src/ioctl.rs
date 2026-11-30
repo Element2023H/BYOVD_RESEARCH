@@ -1,13 +1,12 @@
+// ioctl.rs
 use std::io;
 use std::path::{Path, PathBuf};
-use std::ptr::{null, null_mut};
-
 use crate::utils::{
-    ScHandleGuard, StartType, open_sc_manager, open_service, start_service, stop_service,
-    to_wide_chars,
+    ScHandleGuard, StartType, open_sc_manager, open_service, start_service, stop_service, to_wide,
 };
-use windows_sys::Win32::Foundation::{ERROR_SERVICE_EXISTS, GetLastError};
-use windows_sys::Win32::System::Services::{
+use windows::Win32::Foundation::{ERROR_SERVICE_EXISTS};
+use windows::core::PCWSTR;
+use windows::Win32::System::Services::{
     ChangeServiceConfigW, CreateServiceW, DeleteService, SERVICE_ALL_ACCESS, SERVICE_ERROR_NORMAL,
     SERVICE_KERNEL_DRIVER,
 };
@@ -53,32 +52,34 @@ impl IoctlDriverManager {
     }
 
     pub fn install(&self) -> io::Result<()> {
-        let svc_name_w = to_wide_chars(&self.config.service_name);
-        let disp_name_w = to_wide_chars(&self.config.display_name);
-        let bin_path_w = to_wide_chars(&self.config.driver_path.to_string_lossy());
+        let svc_name_w = to_wide(&self.config.service_name);
+        let disp_name_w = to_wide(&self.config.display_name);
+        let bin_path_w = to_wide(&self.config.driver_path.to_string_lossy());
 
         let sc_manager = open_sc_manager()?;
 
         unsafe {
             let service = CreateServiceW(
                 sc_manager.0,
-                svc_name_w.as_ptr(),
-                disp_name_w.as_ptr(),
+                PCWSTR(svc_name_w.as_ptr()),
+                PCWSTR(disp_name_w.as_ptr()),
                 SERVICE_ALL_ACCESS,
                 SERVICE_KERNEL_DRIVER,
                 self.config.start_type.into(),
                 SERVICE_ERROR_NORMAL,
-                bin_path_w.as_ptr(),
-                null(),
-                null_mut(),
-                null(),
-                null(),
-                null(),
+                PCWSTR(bin_path_w.as_ptr()),
+                PCWSTR::null(),
+                None,
+                PCWSTR::null(),
+                PCWSTR::null(),
+                PCWSTR::null(),
             );
 
-            if service.is_null() {
-                let err = GetLastError();
-                if err == ERROR_SERVICE_EXISTS {
+            match service {
+                Ok(handle) => {
+                    let _service_guard = ScHandleGuard(handle);
+                }
+                Err(error) if error.code().0 as u32 == ERROR_SERVICE_EXISTS.0 as u32 => {
                     let existing_service = open_service(sc_manager.0, &self.config.service_name)?;
 
                     let ok = ChangeServiceConfigW(
@@ -86,22 +87,17 @@ impl IoctlDriverManager {
                         SERVICE_KERNEL_DRIVER,
                         self.config.start_type.into(),
                         SERVICE_ERROR_NORMAL,
-                        bin_path_w.as_ptr(),
-                        null(),
-                        null_mut(),
-                        null(),
-                        null(),
-                        null(),
-                        disp_name_w.as_ptr(),
+                        PCWSTR(bin_path_w.as_ptr()),
+                        PCWSTR::null(),
+                        None,
+                        PCWSTR::null(),
+                        PCWSTR::null(),
+                        PCWSTR::null(),
+                        PCWSTR(disp_name_w.as_ptr()),
                     );
-                    if ok == 0 {
-                        return Err(io::Error::last_os_error());
-                    }
-                } else {
-                    return Err(io::Error::from_raw_os_error(err as i32));
+                    ok.map_err(io::Error::from)?;
                 }
-            } else {
-                let _service_guard = ScHandleGuard(service);
+                Err(error) => return Err(io::Error::from(error)),
             }
         }
         Ok(())
@@ -127,9 +123,7 @@ impl IoctlDriverManager {
         let service = open_service(sc_manager.0, &self.config.service_name)?;
 
         unsafe {
-            if DeleteService(service.0) == 0 {
-                return Err(io::Error::last_os_error());
-            }
+            DeleteService(service.0).map_err(io::Error::from)?;
         }
         Ok(())
     }

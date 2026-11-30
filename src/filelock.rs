@@ -1,3 +1,4 @@
+// filelock.rs
 use crate::filterport::FilterPortClient;
 use std::io;
 use std::path::Path;
@@ -5,7 +6,7 @@ use std::path::Path;
 const PORT_NAME: &str = "\\eFileLockPort";
 
 const CMD_START_RELATE: i32 = 0x0A;
-const CMD_STOP_RELATE: i32 = 0x0B;
+const CMD_STOP_RELATE: i32  = 0x0B;
 const CMD_KILL_PROCESS: i32 = 0x16;
 
 /// calculate the password needed for StartRelate (reverse-engineered from driver sub_3D720)
@@ -137,11 +138,11 @@ impl FileLockClient {
             )
         };
 
-        self.inner.send_raw(bytes)
+        self.inner.send_raw(bytes).map_err(io::Error::from)
     }
 
     #[allow(dead_code)]
     pub fn uninstall(&mut self) -> io::Result<()> {
-        self.inner.uninstall()
+        self.inner.uninstall().map_err(io::Error::from)
     }
 }

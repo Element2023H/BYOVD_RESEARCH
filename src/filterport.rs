@@ -1,151 +1,165 @@
-// filterport.rs
+use crate::error::{DriverError, Result};
 use crate::minifilter::{MinifilterConfig, MinifilterManager};
-use crate::utils::{to_wide_chars, StartType};
-use std::io;
+use crate::utils::{StartType, to_wide};
+use std::ffi::c_void;
 use std::path::Path;
-use std::ptr::{null, null_mut};
-use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, S_OK};
-use windows_sys::Win32::Storage::InstallableFileSystems::{
+use windows::Win32::Foundation::{CloseHandle, HANDLE};
+use windows::Win32::Storage::InstallableFileSystems::{
     FilterConnectCommunicationPort, FilterSendMessage,
 };
+use windows::core::{HRESULT, PCWSTR};
 
 pub struct FilterPortClient {
-    pub driver_manager: MinifilterManager,
-    pub h_port: HANDLE,
-    pub uninstalled: bool,
+    manager: MinifilterManager,
+    port: HANDLE,
+    uninstalled: bool,
 }
 
 impl FilterPortClient {
-    /// register and start the minifilter driver, then connect to the filter port
     pub fn new(
         service_name: &str,
         driver_path: impl AsRef<Path>,
         altitude: &str,
         port_name: &str,
-    ) -> io::Result<Self> {
+    ) -> Result<Self> {
         let path = driver_path.as_ref();
         if !path.exists() {
-            return Err(io::Error::new(
-                io::ErrorKind::NotFound,
-                format!("Driver file not found: {:?}", path),
-            ));
+            return Err(DriverError::DriverNotFound(path.display().to_string()));
         }
 
-        let config = MinifilterConfig::new(service_name, path, altitude)
-            .with_start_type(StartType::Demand);
-        let driver_manager = MinifilterManager::new(config);
+        let config =
+            MinifilterConfig::new(service_name, path, altitude).with_start_type(StartType::Demand);
+        let manager = MinifilterManager::new(config);
 
-        driver_manager.install_and_start()?;
-        println!("[+] Driver installed and started");
+        // Install and start the driver, handling the "marked for deletion" case
+        match manager.install_and_start() {
+            Ok(()) => println!("[+] Driver installed and started"),
+            Err(DriverError::MarkedForDeletion) => {
+                println!("[!] Service marked for deletion (1072), trying again after cleanup...");
+                
+                manager.install_and_start()?;
+                println!("[+] Driver installed and started after cleanup");
+            }
+            Err(e) => return Err(e),
+        }
 
-        let h_port = Self::connect_port(port_name)?;
-        println!("[+] Connected to {}", port_name);
+        // Connect to the port
+        let port = match Self::connect_port(port_name) {
+            Ok(p) => p,
+            Err(e) => {
+                let _ = manager.uninstall();
+                return Err(e);
+            }
+        };
+        println!("[+] Connected to {port_name}");
 
         Ok(Self {
-            driver_manager,
-            h_port,
+            manager,
+            port,
             uninstalled: false,
         })
     }
 
-    fn connect_port(port_name: &str) -> io::Result<HANDLE> {
+    fn connect_port(name: &str) -> Result<HANDLE> {
+        let wide = to_wide(name);
         unsafe {
-            let port_name_wide = to_wide_chars(port_name);
-            let mut h_port: HANDLE = null_mut();
-            let status = FilterConnectCommunicationPort(
-                port_name_wide.as_ptr(),
-                0,
-                null(),
-                0,
-                null(),
-                &mut h_port,
-            );
-            if status != S_OK {
-                return Err(io::Error::other(format!(
-                    "FilterConnectCommunicationPort failed: 0x{:08X}",
-                    status as u32
-                )));
-            }
-            Ok(h_port)
+            FilterConnectCommunicationPort(
+                PCWSTR(wide.as_ptr()),
+                0u32, // dwOptions
+                None, // lpContext
+                0u16, // wSizeOfContext
+                None, // lpSecurityAttributes
+            )
+                .map_err(|e| e.into())
         }
     }
 
-    /// send a message (no return data)
-    pub fn send_raw(&self, msg: &[u8]) -> io::Result<()> {
-        let mut bytes_returned: u32 = 0;
+    pub fn send_raw(&self, msg: &[u8]) -> Result<()> {
+        if self.port.is_invalid() {
+            return Err(DriverError::PortNotConnected);
+        }
+
+        let mut returned = 0u32;
         unsafe {
-            let status = FilterSendMessage(
-                self.h_port,
-                msg.as_ptr() as *const _,
+            FilterSendMessage(
+                self.port,
+                msg.as_ptr() as *const c_void,
                 msg.len() as u32,
-                null_mut(),
+                None, // 无输出缓冲区
                 0,
-                &mut bytes_returned,
-            );
-            if status == S_OK {
-                Ok(())
-            } else {
-                Err(io::Error::other(format!(
-                    "FilterSendMessage failed: 0x{:08X}",
-                    status as u32
-                )))
-            }
+                &mut returned,
+            )
+                .map_err(DriverError::Windows)?;
         }
+        Ok(())
     }
 
-    /// send a message and receive return data (unsafe usage)
-    pub fn send_raw_with_out(&self, msg: &[u8], out_cap: usize) -> (i32, Vec<u8>) {
-        let mut out_buf = vec![0u8; out_cap];
-        let mut bytes_returned: u32 = 0;
+    pub fn send_raw_with_out(&self, msg: &[u8], capacity: usize) -> Result<Vec<u8>> {
+        if self.port.is_invalid() {
+            return Err(DriverError::PortNotConnected);
+        }
+
+        let mut buf = vec![0u8; capacity];
+        let mut returned = 0u32;
 
         unsafe {
-            let status = FilterSendMessage(
-                self.h_port,
-                msg.as_ptr() as *const _,
+            FilterSendMessage(
+                self.port,
+                msg.as_ptr() as *const c_void,
                 msg.len() as u32,
-                out_buf.as_mut_ptr() as *mut _,
-                out_cap as u32,
-                &mut bytes_returned,
-            );
+                Some(buf.as_mut_ptr() as *mut c_void),
+                capacity as u32,
+                &mut returned,
+            )
+            .map_err(DriverError::Windows)?;
+        }
 
-            if status == S_OK {
-                out_buf.truncate(bytes_returned as usize);
-                (status, out_buf)
-            } else {
-                (status, Vec::new())
+
+        buf.truncate(returned as usize);
+        Ok(buf)
+    }
+
+    pub fn send_raw_with_out_hresult(&self, msg: &[u8], capacity: usize) -> (HRESULT, Vec<u8>) {
+        match self.send_raw_with_out(msg, capacity) {
+            Ok(data) => (HRESULT(0), data),
+            Err(e) => {
+                let hr = match e {
+                    DriverError::Windows(err) => err.code(),
+                    _ => HRESULT(-1),
+                };
+                (hr, Vec::new())
             }
         }
     }
 
-    pub fn close_handle(&mut self) {
-        unsafe {
-            if !self.h_port.is_null() {
-                CloseHandle(self.h_port);
-                self.h_port = null_mut();
-                println!("[*] Port closed");
-            }
-        }
-    }
-
-    pub fn uninstall(&mut self) -> io::Result<()> {
+    pub fn uninstall(&mut self) -> Result<()> {
         if self.uninstalled {
             return Ok(());
         }
-        self.close_handle();
-        self.driver_manager.uninstall()?;
+        self.close_port();
+        self.manager.uninstall()?;
         self.uninstalled = true;
         println!("[*] Driver uninstalled");
         Ok(())
+    }
+
+    fn close_port(&mut self) {
+        if !self.port.is_invalid() {
+            unsafe {
+                let _ = CloseHandle(self.port);
+            }
+            self.port = HANDLE::default();
+            println!("[*] Port closed");
+        }
     }
 }
 
 impl Drop for FilterPortClient {
     fn drop(&mut self) {
-        self.close_handle();
+        self.close_port();
         if !self.uninstalled {
-            if let Err(e) = self.uninstall() {
-                eprintln!("[!] Warning: failed to uninstall: {}", e);
-            }
+            self.uninstalled = true;
+            let _ = self.manager.uninstall();
         }
     }
 }

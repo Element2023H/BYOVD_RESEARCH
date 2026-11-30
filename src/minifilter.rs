@@ -1,19 +1,13 @@
-use std::io;
+// minifilter.rs
+use crate::error::{DriverError, Result};
+use crate::utils::{to_wide, ScHandle, StartType, stop_minifilter};
 use std::path::{Path, PathBuf};
-use std::ptr::{null, null_mut};
-
-use crate::utils::{
-    ScHandleGuard, StartType, open_sc_manager, open_service, start_service, stop_service,
-    to_wide_bytes, to_wide_chars,
-};
-use windows_sys::Win32::Foundation::{ERROR_SERVICE_EXISTS, ERROR_SUCCESS, GetLastError};
-use windows_sys::Win32::System::Registry::{
-    HKEY, HKEY_LOCAL_MACHINE, KEY_WRITE, REG_DWORD, REG_OPTION_NON_VOLATILE, REG_SZ, RegCloseKey,
-    RegCreateKeyExW, RegDeleteTreeW, RegSetValueExW,
-};
-use windows_sys::Win32::System::Services::{
-    ChangeServiceConfigW, CreateServiceW, DeleteService, SERVICE_ALL_ACCESS, SERVICE_ERROR_NORMAL,
-    SERVICE_FILE_SYSTEM_DRIVER,
+use windows::Win32::System::Registry::*;
+use windows::Win32::System::Services::*;
+use windows::core::{HSTRING, PCWSTR};
+use windows::Win32::System::Registry::{
+    RegCloseKey, RegCreateKeyExW, RegDeleteValueW, RegOpenKeyExW, RegSetValueExW,
+    HKEY, HKEY_LOCAL_MACHINE, KEY_WRITE, KEY_READ, REG_DWORD, REG_OPTION_NON_VOLATILE, REG_SZ,
 };
 
 #[derive(Debug, Clone)]
@@ -21,11 +15,27 @@ pub struct MinifilterConfig {
     pub service_name: String,
     pub display_name: String,
     pub driver_path: PathBuf,
-    pub load_order_group: String,
-    pub instance_name: String,
     pub altitude: String,
-    pub flags: u32,
+    pub instance_name: String,
     pub start_type: StartType,
+}
+
+struct OwnedHKey(HKEY);
+impl Drop for OwnedHKey {
+    fn drop(&mut self) {
+        if !self.0.is_invalid() {
+            unsafe {
+                let _ = RegCloseKey(self.0);
+            }
+        }
+    }
+}
+
+fn to_reg_sz_bytes(s: &str) -> Vec<u8> {
+    s.encode_utf16()
+        .chain(std::iter::once(0))
+        .flat_map(|c| c.to_le_bytes())
+        .collect()
 }
 
 impl MinifilterConfig {
@@ -34,22 +44,19 @@ impl MinifilterConfig {
         driver_path: impl AsRef<Path>,
         altitude: impl Into<String>,
     ) -> Self {
-        let svc = service_name.into();
-        let instance_name = format!("{} Instance", svc);
+        let name = service_name.into();
         Self {
-            display_name: svc.clone(),
-            service_name: svc,
+            display_name: name.clone(),
+            instance_name: format!("{name} Instance"),
+            service_name: name,
             driver_path: driver_path.as_ref().to_path_buf(),
-            load_order_group: "FSFilter Activity Monitor".to_string(),
-            instance_name,
             altitude: altitude.into(),
-            flags: 0,
             start_type: StartType::Demand,
         }
     }
 
-    pub fn with_start_type(mut self, start_type: StartType) -> Self {
-        self.start_type = start_type;
+    pub fn with_start_type(mut self, t: StartType) -> Self {
+        self.start_type = t;
         self
     }
 }
@@ -58,220 +65,316 @@ pub struct MinifilterManager {
     config: MinifilterConfig,
 }
 
+
+
 impl MinifilterManager {
     pub fn new(config: MinifilterConfig) -> Self {
         Self { config }
     }
 
-    pub fn install_and_start(&self) -> io::Result<()> {
-        self.install()?;
-
-        match self.start() {
-            Ok(()) => Ok(()),
-            Err(error) if matches!(error.raw_os_error(), Some(1056) | Some(1058) | Some(1072)) => {
-                Ok(())
-            }
-            Err(error) => Err(error),
-        }
-    }
-
-    pub fn install(&self) -> io::Result<()> {
-        let svc_name_w = to_wide_chars(&self.config.service_name);
-        let display_name = to_wide_chars(&self.config.display_name);
-        let bin_path_w = to_wide_chars(&self.config.driver_path.to_string_lossy());
-        let group_w = to_wide_chars(&self.config.load_order_group);
-
-        let sc_manager = open_sc_manager()?;
+    fn update_service_config(&self, svc: &ScHandle) -> Result<()> {
+        let path_w = to_wide(&self.config.driver_path.to_string_lossy());
+        let disp_w = to_wide(&self.config.display_name);
+        let group_w = to_wide("FSFilter Activity Monitor");
 
         unsafe {
-            let service = CreateServiceW(
-                sc_manager.0,
-                svc_name_w.as_ptr(),
-                display_name.as_ptr(),
+            let _ = ChangeServiceConfigW(
+                svc.0,
+                SERVICE_FILE_SYSTEM_DRIVER,
+                self.config.start_type.into(),
+                SERVICE_ERROR_NORMAL,
+                PCWSTR(path_w.as_ptr()),
+                PCWSTR(group_w.as_ptr()),
+                None,
+                None,
+                None,
+                None,
+                PCWSTR(disp_w.as_ptr()),
+            );
+        }
+        Ok(())
+    }
+
+    /// Install and start the minifilter driver, handling the "marked for deletion" case
+    pub fn install_and_start(&self) -> Result<()> {
+        let mgr = ScHandle::open_manager()?;
+
+        match mgr.open_service(&self.config.service_name) {
+            Ok(svc) => {
+                println!("[*] Service already exists, checking status...");
+
+                // Query the service status
+                let mut status = SERVICE_STATUS::default();
+                let query_ok = unsafe {
+                    QueryServiceStatus(svc.0, &mut status).is_ok()
+                };
+
+                if query_ok {
+                    match status.dwCurrentState {
+                        SERVICE_RUNNING => {
+                            println!("[*] Service is already RUNNING, skip start");
+                        }
+                        SERVICE_STOP_PENDING | SERVICE_START_PENDING => {
+                            println!("[*] Service is pending, wait a moment...");
+                            // Wait for a short duration to allow the service to transition
+                            std::thread::sleep(std::time::Duration::from_millis(500));
+                        }
+                        _ => {
+                            // Try to start the service
+                            match svc.start() {
+                                Ok(()) => println!("[+] Service started"),
+                                Err(DriverError::Windows(e))
+                                if matches!(e.code().0 as u32, 1056 | 1058 | 1072 | 1073 | 1053) => {
+                                    println!("[*] Start ignored (code {}), continue...", e.code().0);
+                                }
+                                Err(e) => {
+                                    println!("[!] Start failed: {}, but continue to try connect port", e);
+                                    // Continue to try connect port even if start fails
+                                }
+                            }
+                        }
+                    }
+                } else {
+                    // Query failed, try to start the service anyway
+                    let _ = svc.start();
+                }
+
+                // Update the service configuration in case the driver path or other settings have changed
+                let _ = self.update_service_config(&svc);
+            }
+            Err(_) => {
+                // Service does not exist, install it
+                println!("[*] Service not found, installing...");
+                self.install()?;
+                match self.start() {
+                    Ok(()) => println!("[+] Service installed and started"),
+                    Err(e) => {
+                        println!("[!] Start after install failed: {}, continue...", e);
+                    }
+                }
+            }
+        }
+
+        // Write the necessary registry entries for the minifilter instance
+        let _ = self.write_instances_registry();
+        Ok(())
+    }
+
+    pub fn install(&self) -> Result<()> {
+        let mgr = ScHandle::open_manager()?;
+        let name_w = to_wide(&self.config.service_name);
+        let disp_w = to_wide(&self.config.display_name);
+        let path_w = to_wide(&self.config.driver_path.to_string_lossy());
+        let group_w = to_wide("FSFilter Activity Monitor");
+
+        let create_result = unsafe {
+            CreateServiceW(
+                mgr.0,
+                PCWSTR(name_w.as_ptr()),
+                PCWSTR(disp_w.as_ptr()),
                 SERVICE_ALL_ACCESS,
                 SERVICE_FILE_SYSTEM_DRIVER,
                 self.config.start_type.into(),
                 SERVICE_ERROR_NORMAL,
-                bin_path_w.as_ptr(),
-                group_w.as_ptr(),
-                null_mut(),
-                null(),
-                null(),
-                null(),
-            );
+                PCWSTR(path_w.as_ptr()),
+                PCWSTR(group_w.as_ptr()),
+                None,
+                None,
+                None,
+                None,
+            )
+        };
 
-            if !service.is_null() {
-                let _guard = ScHandleGuard(service);
-            } else {
-                let err = GetLastError();
-                match err {
-                    ERROR_SERVICE_EXISTS => {
-                        // Service already exists – try to reconfigure it
-                        let service = open_service(sc_manager.0, &self.config.service_name)?;
-                        let ok = ChangeServiceConfigW(
-                            service.0,
-                            SERVICE_FILE_SYSTEM_DRIVER,
-                            self.config.start_type.into(),
-                            SERVICE_ERROR_NORMAL,
-                            bin_path_w.as_ptr(),
-                            group_w.as_ptr(),
-                            null_mut(),
-                            null(),
-                            null(),
-                            null(),
-                            display_name.as_ptr(),
-                        );
-                        if ok == 0 {
-                            let change_err = GetLastError();
-                            // 1072 = marked for deletion → treat as non-fatal
-                            if change_err != 1072 {
-                                return Err(io::Error::from_raw_os_error(change_err as i32));
-                            }
+        match create_result {
+            Ok(handle) => {
+                unsafe { let _ = CloseServiceHandle(handle); }
+            }
+            Err(e) => {
+                let code = e.code().0 as u32;
+                match code {
+                    1073 => {
+                        // Service already exists, update its configuration
+                        println!("[*] Service already exists (1073), updating config...");
+                        if let Ok(svc) = mgr.open_service(&self.config.service_name) {
+                            let _ = unsafe {
+                                ChangeServiceConfigW(
+                                    svc.0,
+                                    SERVICE_FILE_SYSTEM_DRIVER,
+                                    self.config.start_type.into(),
+                                    SERVICE_ERROR_NORMAL,
+                                    PCWSTR(path_w.as_ptr()),
+                                    PCWSTR(group_w.as_ptr()),
+                                    None,
+                                    None,
+                                    None,
+                                    None,
+                                    PCWSTR(disp_w.as_ptr()),
+                                )
+                            };
                         }
                     }
                     1072 => {
-                        // Already marked for deletion – nothing we can do until reboot
-                        // Just continue; caller will try to use the still-running instance
+                        // Service marked for deletion, attempt to force cleanup
+                        println!("[!] CreateService returned 1072 (marked for deletion)");
+                        return Err(DriverError::MarkedForDeletion);
                     }
-                    _ => return Err(io::Error::from_raw_os_error(err as i32)),
+                    _ => return Err(e.into()),
                 }
             }
         }
 
-        // Always try to write / refresh the Instances key
-        self.write_registry()
-    }
-
-    pub fn start(&self) -> io::Result<()> {
-        start_service(&self.config.service_name)
-    }
-
-    pub fn stop(&self) -> io::Result<()> {
-        stop_service(&self.config.service_name)
-    }
-
-    pub fn uninstall(&self) -> io::Result<()> {
-        // Best-effort stop (FilterUnload first, then SCM)
-        let _ = self.stop();
-
-        let sc_manager = open_sc_manager()?;
-        let service = match open_service(sc_manager.0, &self.config.service_name) {
-            Ok(s) => s,
-            Err(e) if e.raw_os_error() == Some(1060) => {
-                // Service does not exist – already gone
-                return Ok(());
-            }
-            Err(e) => return Err(e),
-        };
-
-        unsafe {
-            if DeleteService(service.0) == 0 {
-                let err = GetLastError();
-                // 1072 = already marked for deletion → consider it a success
-                // (the service will disappear after the next reboot)
-                if err != 1072 {
-                    return Err(io::Error::from_raw_os_error(err as i32));
-                }
-            }
-        }
-
-        // Clean registry regardless of the DeleteService result
-        let service_subkey = format!(
-            r"SYSTEM\CurrentControlSet\Services\{}",
-            self.config.service_name
-        );
-        unsafe {
-            // Ignore the return value – the key may already be gone or locked
-            let _ = RegDeleteTreeW(HKEY_LOCAL_MACHINE, to_wide_chars(&service_subkey).as_ptr());
-        }
-
+        let _ = self.write_instances_registry();
         Ok(())
     }
 
-    fn write_registry(&self) -> io::Result<()> {
-        let instances_subkey = format!(
+    /// Force cleanup the service if it's marked for deletion (1072)
+    #[allow(dead_code)]
+    pub fn force_cleanup_marked_service(&self) -> Result<()> {
+        println!("[*] Attempting force cleanup for marked-for-deletion service...");
+
+        // 1. Stop the minifilter service if it's running
+        let _ = stop_minifilter(&self.config.service_name);
+
+        // 2. Delete the service using the Service Control Manager
+        let mgr = ScHandle::open_manager()?;
+        if let Ok(svc) = mgr.open_service(&self.config.service_name) {
+            let _ = svc.delete();
+        }
+
+        // 3. Delete the "DeleteFlag" registry value if it exists
+        let subkey = format!(r"SYSTEM\CurrentControlSet\Services\{}", self.config.service_name);
+        let wide = to_wide(&subkey);
+
+        unsafe {
+            let mut hkey = HKEY::default();
+            if RegOpenKeyExW(
+                HKEY_LOCAL_MACHINE,
+                PCWSTR(wide.as_ptr()),
+                Some(0),
+                KEY_READ | KEY_WRITE,
+                &mut hkey,
+            )
+                .is_ok()
+            {
+                // Delete the "DeleteFlag" value
+                let flag_name = to_wide("DeleteFlag");
+                let _ = RegDeleteValueW(hkey, PCWSTR(flag_name.as_ptr()));
+                let _ = RegCloseKey(hkey);
+                println!("[+] Deleted registry DeleteFlag (if existed)");
+            }
+        }
+
+        println!("[*] Force cleanup finished. If still fails, please reboot.");
+        Ok(())
+    }
+
+    pub fn start(&self) -> Result<()> {
+        let mgr = ScHandle::open_manager()?;
+        let svc = mgr.open_service(&self.config.service_name)?;
+
+        match svc.start() {
+            Ok(()) => Ok(()),
+            Err(DriverError::Windows(e)) if matches!(e.code().0 as u32, 1056 | 1058 | 1072 | 1073) => {
+                // 1056 = already running
+                Ok(())
+            }
+            Err(e) => Err(e),
+        }
+    }
+
+    pub fn uninstall(&self) -> Result<()> {
+        let _ = stop_minifilter(&self.config.service_name);
+
+        let mgr = ScHandle::open_manager()?;
+        match mgr.open_service(&self.config.service_name) {
+            Ok(svc) => {
+                match svc.delete() {
+                    Ok(_) | Err(DriverError::MarkedForDeletion) => {}
+                    Err(e) => return Err(e),
+                }
+            }
+            Err(_) => {}
+        }
+
+        let subkey = format!(r"SYSTEM\CurrentControlSet\Services\{}", self.config.service_name);
+        let wide = to_wide(&subkey);
+        unsafe {
+            let _ = RegDeleteTreeW(HKEY_LOCAL_MACHINE, PCWSTR(wide.as_ptr()));
+        }
+        Ok(())
+    }
+
+    fn write_instances_registry(&self) -> Result<()> {
+        let instances = format!(
             r"SYSTEM\CurrentControlSet\Services\{}\Instances",
             self.config.service_name
         );
-        let instance_detail_subkey = format!(r"{}\{}", instances_subkey, self.config.instance_name);
+        let detail = format!(r"{}\{}", instances, self.config.instance_name);
 
-        unsafe {
-            // 1. Create / open the Instances key and set DefaultInstance
-            let mut key_instances: HKEY = null_mut();
-            let status = RegCreateKeyExW(
-                HKEY_LOCAL_MACHINE,
-                to_wide_chars(&instances_subkey).as_ptr(),
-                0,
-                null(),
-                REG_OPTION_NON_VOLATILE,
-                KEY_WRITE,
-                null(),
-                &mut key_instances,
-                null_mut(),
-            );
-            if status != ERROR_SUCCESS {
-                return Err(io::Error::from_raw_os_error(status as i32));
+        // DefaultInstance
+        {
+            let mut raw_key = HKEY::default();
+            let instances_h = HSTRING::from(&instances);
+
+            unsafe {
+                RegCreateKeyExW(
+                    HKEY_LOCAL_MACHINE,
+                    &instances_h,
+                    Some(0),
+                    None,
+                    REG_OPTION_NON_VOLATILE,
+                    KEY_WRITE,
+                    None,
+                    &mut raw_key,
+                    None,
+                )
+                    .ok()?;
             }
+            let key = OwnedHKey(raw_key);
 
-            let default_inst_data = to_wide_bytes(&self.config.instance_name);
-            let res1 = RegSetValueExW(
-                key_instances,
-                to_wide_chars("DefaultInstance").as_ptr(),
-                0,
-                REG_SZ,
-                default_inst_data.as_ptr(),
-                default_inst_data.len() as u32,
-            );
-            RegCloseKey(key_instances);
+            let bytes = to_reg_sz_bytes(&self.config.instance_name);
+            let val_name = HSTRING::from("DefaultInstance");
 
-            if res1 != ERROR_SUCCESS {
-                return Err(io::Error::from_raw_os_error(res1 as i32));
+            unsafe {
+                RegSetValueExW(key.0, &val_name, None, REG_SZ, Some(&bytes)).ok()?;
             }
+        }
 
-            // 2. Create / open the specific instance key and set Altitude + Flags
-            let mut key_detail: HKEY = null_mut();
-            let status2 = RegCreateKeyExW(
-                HKEY_LOCAL_MACHINE,
-                to_wide_chars(&instance_detail_subkey).as_ptr(),
-                0,
-                null(),
-                REG_OPTION_NON_VOLATILE,
-                KEY_WRITE,
-                null(),
-                &mut key_detail,
-                null_mut(),
-            );
-            if status2 != ERROR_SUCCESS {
-                return Err(io::Error::from_raw_os_error(status2 as i32));
+        // Altitude + Flags
+        {
+            let mut raw_key = HKEY::default();
+            let detail_h = HSTRING::from(&detail);
+
+            unsafe {
+                RegCreateKeyExW(
+                    HKEY_LOCAL_MACHINE,
+                    &detail_h,
+                    Some(0),
+                    None,
+                    REG_OPTION_NON_VOLATILE,
+                    KEY_WRITE,
+                    None,
+                    &mut raw_key,
+                    None,
+                )
+                    .ok()?;
             }
+            let key = OwnedHKey(raw_key);
 
-            let altitude_data = to_wide_bytes(&self.config.altitude);
-            let res2 = RegSetValueExW(
-                key_detail,
-                to_wide_chars("Altitude").as_ptr(),
-                0,
-                REG_SZ,
-                altitude_data.as_ptr(),
-                altitude_data.len() as u32,
-            );
+            let alt_bytes = to_reg_sz_bytes(&self.config.altitude);
+            let alt_name = HSTRING::from("Altitude");
+            let flags_name = HSTRING::from("Flags");
 
-            let flags_bytes = self.config.flags.to_le_bytes();
-            let res3 = RegSetValueExW(
-                key_detail,
-                to_wide_chars("Flags").as_ptr(),
-                0,
-                REG_DWORD,
-                flags_bytes.as_ptr(),
-                flags_bytes.len() as u32,
-            );
-
-            RegCloseKey(key_detail);
-
-            if res2 != ERROR_SUCCESS {
-                return Err(io::Error::from_raw_os_error(res2 as i32));
-            }
-            if res3 != ERROR_SUCCESS {
-                return Err(io::Error::from_raw_os_error(res3 as i32));
+            unsafe {
+                RegSetValueExW(key.0, &alt_name, None, REG_SZ, Some(&alt_bytes)).ok()?;
+                RegSetValueExW(
+                    key.0,
+                    &flags_name,
+                    None,
+                    REG_DWORD,
+                    Some(&0u32.to_le_bytes()),
+                )
+                    .ok()?;
             }
         }
 

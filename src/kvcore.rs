@@ -1,3 +1,4 @@
+// kvcore.rs
 use crate::filterport::FilterPortClient;
 use std::io;
 use std::path::Path;
@@ -32,6 +33,6 @@ impl KvCoreClient {
 
     #[allow(dead_code)]
     pub fn uninstall(&mut self) -> io::Result<()> {
-        self.inner.uninstall()
+        self.inner.uninstall().map_err(io::Error::from)
     }
 }
