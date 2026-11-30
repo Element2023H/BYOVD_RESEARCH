@@ -1,13 +1,6 @@
-// filelock.rs
-use crate::minifilter::{MinifilterConfig, MinifilterManager};
-use crate::utils::{StartType, to_wide_chars};
+use crate::filterport::FilterPortClient;
 use std::io;
 use std::path::Path;
-use std::ptr::{null, null_mut};
-use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, S_OK};
-use windows_sys::Win32::Storage::InstallableFileSystems::{
-    FilterConnectCommunicationPort, FilterSendMessage,
-};
 
 const PORT_NAME: &str = "\\eFileLockPort";
 
@@ -56,101 +49,15 @@ struct KillMsg {
 }
 
 pub struct FileLockClient {
-    driver_manager: MinifilterManager,
-    h_port: HANDLE,
-    uninstalled: bool,
+    inner: FilterPortClient,
 }
 
 impl FileLockClient {
-    /// Insall and start the driver, then connect to the communication port.
     pub fn new(service_name: &str, driver_path: impl AsRef<Path>) -> io::Result<Self> {
-        let path = driver_path.as_ref();
-        if !path.exists() {
-            return Err(io::Error::new(
-                io::ErrorKind::NotFound,
-                format!("Driver file not found: {:?}", path),
-            ));
-        }
-
-        let config =
-            MinifilterConfig::new(service_name, path, "320000").with_start_type(StartType::Demand);
-        let driver_manager = MinifilterManager::new(config);
-
-        match driver_manager.install_and_start() {
-            Ok(_) => println!("[+] Driver installed and started"),
-            Err(error) => return Err(error),
-        }
-
-        // Connect to the communication port
-        let h_port = match Self::connect_port() {
-            Ok(h) => {
-                println!("[+] Connected to {}", PORT_NAME);
-                h
-            }
-            Err(e) => {
-                return Err(io::Error::new(
-                    e.kind(),
-                    format!(
-                        "Failed to connect to driver port: {}. Driver may not be running.",
-                        e
-                    ),
-                ));
-            }
-        };
-
-        Ok(Self {
-            driver_manager,
-            h_port,
-            uninstalled: false,
-        })
+        let inner = FilterPortClient::new(service_name, driver_path, "320000", PORT_NAME)?;
+        Ok(Self { inner })
     }
 
-    fn connect_port() -> io::Result<HANDLE> {
-        unsafe {
-            let port_name_wide = to_wide_chars(PORT_NAME);
-            let mut h_port: HANDLE = null_mut();
-            let status = FilterConnectCommunicationPort(
-                port_name_wide.as_ptr(),
-                0,
-                null(),
-                0,
-                null(),
-                &mut h_port,
-            );
-            if status != S_OK {
-                return Err(io::Error::other(format!(
-                    "FilterConnectCommunicationPort failed: 0x{:08X}",
-                    status as u32
-                )));
-            }
-            Ok(h_port)
-        }
-    }
-
-    /// Send raw message
-    fn send_raw(&self, msg: &[u8]) -> io::Result<()> {
-        let mut bytes_returned: u32 = 0;
-        unsafe {
-            let status = FilterSendMessage(
-                self.h_port,
-                msg.as_ptr() as *const _,
-                msg.len() as u32,
-                null_mut(),
-                0,
-                &mut bytes_returned,
-            );
-            if status == S_OK {
-                Ok(())
-            } else {
-                Err(io::Error::other(format!(
-                    "FilterSendMessage failed: 0x{:08X}",
-                    status as u32
-                )))
-            }
-        }
-    }
-
-    /// Register the current process as a trusted process (bypass PID gate)
     pub fn start_relate(&self) -> io::Result<()> {
         let pid = std::process::id();
         let password = relate_password(pid);
@@ -169,8 +76,7 @@ impl FileLockClient {
             )
         };
 
-        self.send_raw(bytes)?;
-
+        self.inner.send_raw(bytes)?;
         println!(
             "[+] StartRelate success (pid={}, password=0x{:x})",
             pid, password
@@ -178,7 +84,6 @@ impl FileLockClient {
         Ok(())
     }
 
-    /// Clear the trusted process
     pub fn stop_relate(&self) -> io::Result<()> {
         let msg = RelateMsg {
             cmd: CMD_STOP_RELATE,
@@ -194,26 +99,23 @@ impl FileLockClient {
             )
         };
 
-        self.send_raw(bytes)?;
+        self.inner.send_raw(bytes)?;
         println!("[+] StopRelate success");
         Ok(())
     }
 
-    /// End the specified process (automatically handle the PID gate)
     pub fn kill_process(&self, target_pid: u32) -> io::Result<()> {
-        // First, try to kill directly
+        // try direct kill first
         if self.kill_process_raw(target_pid).is_ok() {
             println!("[+] Process {} terminated (direct)", target_pid);
             return Ok(());
         }
 
-        // If that fails, register ourselves as a trusted process and then kill
+        // if direct kill fails, try StartRelate
         println!("[*] Direct kill failed, trying StartRelate...");
         self.start_relate()?;
 
         let result = self.kill_process_raw(target_pid);
-
-        // Regardless of success or failure, try to clear the association (keep the environment clean)
         let _ = self.stop_relate();
 
         result?;
@@ -221,7 +123,6 @@ impl FileLockClient {
         Ok(())
     }
 
-    /// Raw kill process command (without handling the gate)
     fn kill_process_raw(&self, target_pid: u32) -> io::Result<()> {
         let msg = KillMsg {
             cmd: CMD_KILL_PROCESS,
@@ -236,45 +137,11 @@ impl FileLockClient {
             )
         };
 
-        self.send_raw(bytes)
+        self.inner.send_raw(bytes)
     }
 
+    #[allow(dead_code)]
     pub fn uninstall(&mut self) -> io::Result<()> {
-        if self.uninstalled {
-            return Ok(());
-        }
-
-        self.close_handle();
-
-        self.driver_manager.uninstall()?;
-        self.uninstalled = true;
-        println!("[*] FileLock driver uninstalled");
-        Ok(())
-    }
-
-    fn close_handle(&mut self) {
-        unsafe {
-            if !self.h_port.is_null() {
-                CloseHandle(self.h_port);
-                self.h_port = null_mut();
-                println!("[*] Port closed");
-            }
-        }
-    }
-}
-
-impl Drop for FileLockClient {
-    fn drop(&mut self) {
-        // Close the communication port handle first
-        self.close_handle();
-
-        // Only uninstall automatically if it hasn't been manually uninstalled
-        if !self.uninstalled {
-            if let Err(e) = self.uninstall() {
-                eprintln!("[!] Warning: failed to uninstall FileLock: {}", e);
-            } else {
-                println!("[*] FileLock uninstalled automatically");
-            }
-        }
+        self.inner.uninstall()
     }
 }

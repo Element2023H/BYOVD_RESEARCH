@@ -5,6 +5,7 @@ mod minifilter;
 mod monprocessex;
 mod usafe;
 mod utils;
+mod filterport;
 
 use crate::filelock::FileLockClient;
 use crate::kvcore::KvCoreClient;
