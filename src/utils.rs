@@ -1,8 +1,9 @@
 use std::ffi::OsStr;
 use std::io;
 use std::os::windows::ffi::OsStrExt;
-use std::ptr::{null};
-
+use std::ptr::null;
+use windows_sys::Win32::Foundation::{GetLastError, S_OK};
+use windows_sys::Win32::Storage::InstallableFileSystems::FilterUnload;
 use windows_sys::Win32::System::Services::{
     CloseServiceHandle, ControlService, OpenSCManagerW, OpenServiceW, SC_HANDLE,
     SC_MANAGER_ALL_ACCESS, SERVICE_ALL_ACCESS, SERVICE_AUTO_START, SERVICE_BOOT_START,
@@ -97,12 +98,23 @@ pub fn start_service(service_name: &str) -> io::Result<()> {
 
 /// Stops a service.
 pub fn stop_service(service_name: &str) -> io::Result<()> {
+    let wide_name = to_wide_chars(service_name);
+    let hr = unsafe { FilterUnload(wide_name.as_ptr()) };
+    if hr == S_OK {
+        return Ok(());
+    }
+
+    // Fallback to SCM stop – ignore “not running” / “marked for deletion”
     let sc_manager = open_sc_manager()?;
     let service = open_service(sc_manager.0, service_name)?;
     unsafe {
         let mut status: SERVICE_STATUS = std::mem::zeroed();
         if ControlService(service.0, SERVICE_CONTROL_STOP, &mut status) == 0 {
-            return Err(io::Error::last_os_error());
+            let err = GetLastError();
+            if !matches!(err, 1062 | 1072) {
+                // SERVICE_NOT_ACTIVE or MARKED_FOR_DELETE
+                return Err(io::Error::from_raw_os_error(err as i32));
+            }
         }
     }
     Ok(())

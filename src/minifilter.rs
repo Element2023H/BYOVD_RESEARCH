@@ -3,17 +3,17 @@ use std::path::{Path, PathBuf};
 use std::ptr::{null, null_mut};
 
 use crate::utils::{
-    open_sc_manager, open_service, start_service, stop_service, to_wide_bytes, to_wide_chars,
-    ScHandleGuard, StartType,
+    ScHandleGuard, StartType, open_sc_manager, open_service, start_service, stop_service,
+    to_wide_bytes, to_wide_chars,
 };
 use windows_sys::Win32::Foundation::{ERROR_SERVICE_EXISTS, ERROR_SUCCESS, GetLastError};
 use windows_sys::Win32::System::Registry::{
-    HKEY, HKEY_LOCAL_MACHINE, KEY_WRITE, REG_DWORD, REG_OPTION_NON_VOLATILE, REG_SZ,
-    RegCloseKey, RegCreateKeyExW, RegDeleteTreeW, RegSetValueExW,
+    HKEY, HKEY_LOCAL_MACHINE, KEY_WRITE, REG_DWORD, REG_OPTION_NON_VOLATILE, REG_SZ, RegCloseKey,
+    RegCreateKeyExW, RegDeleteTreeW, RegSetValueExW,
 };
 use windows_sys::Win32::System::Services::{
-    ChangeServiceConfigW, CreateServiceW, DeleteService, SERVICE_ALL_ACCESS,
-    SERVICE_ERROR_NORMAL, SERVICE_FILE_SYSTEM_DRIVER,
+    ChangeServiceConfigW, CreateServiceW, DeleteService, SERVICE_ALL_ACCESS, SERVICE_ERROR_NORMAL,
+    SERVICE_FILE_SYSTEM_DRIVER,
 };
 
 #[derive(Debug, Clone)]
@@ -63,6 +63,18 @@ impl MinifilterManager {
         Self { config }
     }
 
+    pub fn install_and_start(&self) -> io::Result<()> {
+        self.install()?;
+
+        match self.start() {
+            Ok(()) => Ok(()),
+            Err(error) if matches!(error.raw_os_error(), Some(1056) | Some(1058) | Some(1072)) => {
+                Ok(())
+            }
+            Err(error) => Err(error),
+        }
+    }
+
     pub fn install(&self) -> io::Result<()> {
         let svc_name_w = to_wide_chars(&self.config.service_name);
         let display_name = to_wide_chars(&self.config.display_name);
@@ -92,30 +104,41 @@ impl MinifilterManager {
                 let _guard = ScHandleGuard(service);
             } else {
                 let err = GetLastError();
-                if err != ERROR_SERVICE_EXISTS {
-                    return Err(io::Error::from_raw_os_error(err as i32));
-                }
-
-                let service = open_service(sc_manager.0, &self.config.service_name)?;
-                let ok = ChangeServiceConfigW(
-                    service.0,
-                    SERVICE_FILE_SYSTEM_DRIVER,
-                    self.config.start_type.into(),
-                    SERVICE_ERROR_NORMAL,
-                    bin_path_w.as_ptr(),
-                    group_w.as_ptr(),
-                    null_mut(),
-                    null(),
-                    null(),
-                    null(),
-                    display_name.as_ptr(),
-                );
-                if ok == 0 {
-                    return Err(io::Error::last_os_error());
+                match err {
+                    ERROR_SERVICE_EXISTS => {
+                        // Service already exists – try to reconfigure it
+                        let service = open_service(sc_manager.0, &self.config.service_name)?;
+                        let ok = ChangeServiceConfigW(
+                            service.0,
+                            SERVICE_FILE_SYSTEM_DRIVER,
+                            self.config.start_type.into(),
+                            SERVICE_ERROR_NORMAL,
+                            bin_path_w.as_ptr(),
+                            group_w.as_ptr(),
+                            null_mut(),
+                            null(),
+                            null(),
+                            null(),
+                            display_name.as_ptr(),
+                        );
+                        if ok == 0 {
+                            let change_err = GetLastError();
+                            // 1072 = marked for deletion → treat as non-fatal
+                            if change_err != 1072 {
+                                return Err(io::Error::from_raw_os_error(change_err as i32));
+                            }
+                        }
+                    }
+                    1072 => {
+                        // Already marked for deletion – nothing we can do until reboot
+                        // Just continue; caller will try to use the still-running instance
+                    }
+                    _ => return Err(io::Error::from_raw_os_error(err as i32)),
                 }
             }
         }
 
+        // Always try to write / refresh the Instances key
         self.write_registry()
     }
 
@@ -128,30 +151,44 @@ impl MinifilterManager {
     }
 
     pub fn uninstall(&self) -> io::Result<()> {
+        // Best-effort stop (FilterUnload first, then SCM)
         let _ = self.stop();
 
         let sc_manager = open_sc_manager()?;
-        let service = open_service(sc_manager.0, &self.config.service_name)?;
+        let service = match open_service(sc_manager.0, &self.config.service_name) {
+            Ok(s) => s,
+            Err(e) if e.raw_os_error() == Some(1060) => {
+                // Service does not exist – already gone
+                return Ok(());
+            }
+            Err(e) => return Err(e),
+        };
 
         unsafe {
             if DeleteService(service.0) == 0 {
-                return Err(io::Error::last_os_error());
+                let err = GetLastError();
+                // 1072 = already marked for deletion → consider it a success
+                // (the service will disappear after the next reboot)
+                if err != 1072 {
+                    return Err(io::Error::from_raw_os_error(err as i32));
+                }
             }
         }
 
+        // Clean registry regardless of the DeleteService result
         let service_subkey = format!(
             r"SYSTEM\CurrentControlSet\Services\{}",
             self.config.service_name
         );
         unsafe {
-            RegDeleteTreeW(HKEY_LOCAL_MACHINE, to_wide_chars(&service_subkey).as_ptr());
+            // Ignore the return value – the key may already be gone or locked
+            let _ = RegDeleteTreeW(HKEY_LOCAL_MACHINE, to_wide_chars(&service_subkey).as_ptr());
         }
 
         Ok(())
     }
 
     fn write_registry(&self) -> io::Result<()> {
-        // Keep your original implementation as is.
         let instances_subkey = format!(
             r"SYSTEM\CurrentControlSet\Services\{}\Instances",
             self.config.service_name
@@ -159,6 +196,7 @@ impl MinifilterManager {
         let instance_detail_subkey = format!(r"{}\{}", instances_subkey, self.config.instance_name);
 
         unsafe {
+            // 1. Create / open the Instances key and set DefaultInstance
             let mut key_instances: HKEY = null_mut();
             let status = RegCreateKeyExW(
                 HKEY_LOCAL_MACHINE,
@@ -185,10 +223,12 @@ impl MinifilterManager {
                 default_inst_data.len() as u32,
             );
             RegCloseKey(key_instances);
+
             if res1 != ERROR_SUCCESS {
                 return Err(io::Error::from_raw_os_error(res1 as i32));
             }
 
+            // 2. Create / open the specific instance key and set Altitude + Flags
             let mut key_detail: HKEY = null_mut();
             let status2 = RegCreateKeyExW(
                 HKEY_LOCAL_MACHINE,
@@ -224,6 +264,7 @@ impl MinifilterManager {
                 flags_bytes.as_ptr(),
                 flags_bytes.len() as u32,
             );
+
             RegCloseKey(key_detail);
 
             if res2 != ERROR_SUCCESS {
@@ -233,6 +274,7 @@ impl MinifilterManager {
                 return Err(io::Error::from_raw_os_error(res3 as i32));
             }
         }
+
         Ok(())
     }
 }

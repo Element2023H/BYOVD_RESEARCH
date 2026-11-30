@@ -1,5 +1,5 @@
 use crate::minifilter::{MinifilterConfig, MinifilterManager};
-use crate::utils::{to_wide_chars, StartType};
+use crate::utils::{StartType, to_wide_chars};
 use std::io;
 use std::path::Path;
 use std::ptr::{null, null_mut};
@@ -59,34 +59,9 @@ impl UsafeClient {
             MinifilterConfig::new(service_name, path, "220000").with_start_type(StartType::Demand);
         let driver_manager = MinifilterManager::new(config);
 
-        driver_manager.install()?;
-
-        // check if the driver is already installed, if not start it
-        match driver_manager.install() {
-            Ok(_) => {
-                println!("Driver installed");
-            }
-            Err(e) => {
-                if e.raw_os_error() != Some(1073) {
-                    return Err(e);
-                }
-                println!("[*] Service already exists, reusing...");
-            }
-        }
-
-        // check if the driver is already running, if not start it
-        match driver_manager.start() {
-            Ok(_) => {
-                println!("Driver started");
-            }           
-            Err(e) =>  {
-            // 1056 = ERROR_SERVICE_ALREADY_RUNNING
-            // If the service is already running, we can ignore this error and proceed to connect to the driver.
-            if e.raw_os_error() != Some(1056) {
-                let _ = driver_manager.uninstall();
-                return Err(e);
-            }
-            }
+        if let Err(error) = driver_manager.install_and_start() {
+            let _ = driver_manager.uninstall();
+            return Err(error);
         }
         println!("[+] Driver installed and started");
 

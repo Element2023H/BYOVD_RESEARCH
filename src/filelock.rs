@@ -1,6 +1,6 @@
 // filelock.rs
 use crate::minifilter::{MinifilterConfig, MinifilterManager};
-use crate::utils::{to_wide_chars, StartType};
+use crate::utils::{StartType, to_wide_chars};
 use std::io;
 use std::path::Path;
 use std::ptr::{null, null_mut};
@@ -72,34 +72,13 @@ impl FileLockClient {
             ));
         }
 
-        let config = MinifilterConfig::new(service_name, path, "320000")
-            .with_start_type(StartType::Demand);
+        let config =
+            MinifilterConfig::new(service_name, path, "320000").with_start_type(StartType::Demand);
         let driver_manager = MinifilterManager::new(config);
 
-        // Install (ignore if already exists)
-        match driver_manager.install() {
-            Ok(_) => println!("[+] Driver installed"),
-            Err(e) if e.raw_os_error() == Some(1073) => {
-                println!("[*] Service already exists, reusing...");
-            }
-
-            Err(e) if e.raw_os_error() == Some(1072) => {
-                // ERROR_SERVICE_MARKED_FOR_DELETE
-                println!("[!] Service is marked for deletion (1072). Trying to use currently running instance...");
-            }
-            
-            Err(e) => return Err(e),
-        }
-
-        // Start (ignore if already running)
-        match driver_manager.start() {
-            Ok(_) => println!("[+] Driver started"),
-            Err(e) if e.raw_os_error() == Some(1056) => {
-                println!("[*] Driver already running");
-            }
-            Err(e) => {
-                println!("[!] Start failed: {} (will try to connect anyway)", e);
-            }
+        match driver_manager.install_and_start() {
+            Ok(_) => println!("[+] Driver installed and started"),
+            Err(error) => return Err(error),
         }
 
         // Connect to the communication port
@@ -111,7 +90,10 @@ impl FileLockClient {
             Err(e) => {
                 return Err(io::Error::new(
                     e.kind(),
-                    format!("Failed to connect to driver port: {}. Driver may not be running.", e),
+                    format!(
+                        "Failed to connect to driver port: {}. Driver may not be running.",
+                        e
+                    ),
                 ));
             }
         };
@@ -119,7 +101,7 @@ impl FileLockClient {
         Ok(Self {
             driver_manager,
             h_port,
-            uninstalled: false,     
+            uninstalled: false,
         })
     }
 
@@ -189,7 +171,6 @@ impl FileLockClient {
 
         self.send_raw(bytes)?;
 
-        
         println!(
             "[+] StartRelate success (pid={}, password=0x{:x})",
             pid, password

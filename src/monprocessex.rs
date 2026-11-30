@@ -1,16 +1,18 @@
-use std::{io, ptr};
-use std::ffi::c_void;
-use std::path::Path;
-use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, INVALID_HANDLE_VALUE};
-use windows_sys::Win32::Storage::FileSystem::{CreateFileW, FILE_ATTRIBUTE_NORMAL, FILE_SHARE_NONE, OPEN_EXISTING};
-use windows_sys::Win32::System::IO::DeviceIoControl;
 use crate::ioctl::{IoctlDriverConfig, IoctlDriverManager};
 use crate::utils::StartType;
+use std::ffi::c_void;
+use std::path::Path;
+use std::{io, ptr};
+use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, INVALID_HANDLE_VALUE};
+use windows_sys::Win32::Storage::FileSystem::{
+    CreateFileW, FILE_ATTRIBUTE_NORMAL, FILE_SHARE_NONE, OPEN_EXISTING,
+};
+use windows_sys::Win32::System::IO::DeviceIoControl;
 
 pub struct MonProcessEX {
     manager: IoctlDriverManager,
     uninstalled: bool,
-    h_device:HANDLE,
+    h_device: HANDLE,
 }
 
 const IOCTL_KILL_PROCESS: u32 = 0x22400C;
@@ -30,7 +32,7 @@ impl MonProcessEX {
 
         let manager = IoctlDriverManager::new(config);
 
-        match manager.install(){
+        match manager.install() {
             Ok(_) => println!("[+] Service installed"),
             Err(e) => {
                 if e.raw_os_error() != Some(1073) {
@@ -50,17 +52,19 @@ impl MonProcessEX {
                 println!("[*] Service already running...");
             }
         }
-        
+
         let device_path: Vec<u16> = "\\\\.\\MonProcessEX\0".encode_utf16().collect();
 
         let h_device = unsafe {
-            CreateFileW(device_path.as_ptr(),
-                        0x80000000 | 0x40000000, // GENERIC_READ | GENERIC_WRITE
-                        FILE_SHARE_NONE,
-                        ptr::null(),
-                        OPEN_EXISTING,
-                        FILE_ATTRIBUTE_NORMAL,
-                        ptr::null_mut() as HANDLE,)
+            CreateFileW(
+                device_path.as_ptr(),
+                0x80000000 | 0x40000000, // GENERIC_READ | GENERIC_WRITE
+                FILE_SHARE_NONE,
+                ptr::null(),
+                OPEN_EXISTING,
+                FILE_ATTRIBUTE_NORMAL,
+                ptr::null_mut() as HANDLE,
+            )
         };
         if h_device == INVALID_HANDLE_VALUE {
             let err = io::Error::last_os_error();
@@ -121,12 +125,10 @@ impl MonProcessEX {
             Ok(())
         }
     }
-
 }
 
 impl Drop for MonProcessEX {
     fn drop(&mut self) {
-
         if !self.uninstalled {
             if let Err(e) = self.uninstall() {
                 eprintln!("[!] Warning: failed to uninstall MonProcessEX: {}", e);

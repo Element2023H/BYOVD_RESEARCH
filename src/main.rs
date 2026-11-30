@@ -1,14 +1,16 @@
+mod filelock;
 mod ioctl;
+mod kvcore;
 mod minifilter;
+mod monprocessex;
 mod usafe;
 mod utils;
-mod monprocessex;
-mod filelock;
 
+use crate::filelock::FileLockClient;
+use crate::kvcore::KvCoreClient;
+use crate::monprocessex::MonProcessEX;
 use crate::usafe::UsafeClient;
 use std::env;
-use crate::filelock::FileLockClient;
-use crate::monprocessex::MonProcessEX;
 
 fn main() {
     let _ = crossterm::execute!(
@@ -86,6 +88,10 @@ fn main() {
             return;
         }
     };
+    if target_pid == 0 {
+        println!("[!] Invalid PID");
+        return;
+    }
 
     if driver_file_name.eq_ignore_ascii_case("usafe.sys") {
         // Create a new UsafeClient instance, which installs and starts the driver, then connects to the communication port.
@@ -102,16 +108,15 @@ fn main() {
             Ok(_) => println!("[+] Successfully killed PID {}", target_pid),
             Err(e) => println!("[!] {}", e),
         }
-    }
-    else if driver_file_name.eq_ignore_ascii_case("MonProcessEX.sys"){ 
-        let client = match MonProcessEX::new(&driver_path){
+    } else if driver_file_name.eq_ignore_ascii_case("MonProcessEX.sys") {
+        let client = match MonProcessEX::new(&driver_path) {
             Ok(c) => c,
             Err(e) => {
                 println!("[!] Failed to initialize MonProcessEX client: {}", e);
                 return;
             }
         };
-        
+
         match client.kill_process(target_pid) {
             Ok(_) => {
                 println!("[+] Successfully killed PID {}", target_pid);
@@ -120,9 +125,7 @@ fn main() {
                 println!("[!] Failed to kill process target pid: {}", target_pid);
             }
         }
-        
-    }
-    else if driver_file_name.eq_ignore_ascii_case("FileLock.sys") {
+    } else if driver_file_name.eq_ignore_ascii_case("FileLock.sys") {
         let client = match FileLockClient::new(&service_name, &driver_path) {
             Ok(c) => c,
             Err(e) => {
@@ -130,18 +133,40 @@ fn main() {
                 return;
             }
         };
-        
+
         match client.kill_process(target_pid) {
             Ok(_) => {
-                println!("[+] Successfully requested termination of PID {}", target_pid);
+                println!(
+                    "[+] Successfully requested termination of PID {}",
+                    target_pid
+                );
             }
             Err(e) => {
                 println!("[!] Failed to kill process {}: {}", target_pid, e);
             }
         }
-    }
-    else {
-        println!("[!] Unsupported driver: {}, only usafe.sys is supported", driver_file_name);
+    } else if driver_file_name.eq_ignore_ascii_case("kvcore.sys") {
+        let client = match KvCoreClient::new(&service_name, &driver_path) {
+            Ok(c) => c,
+            Err(e) => {
+                println!("[!] Failed to initialize KvCoreClient: {}", e);
+                return;
+            }
+        };
+
+        match client.kill_process(target_pid) {
+            Ok(_) => {
+                println!(
+                    "[+] Successfully requested termination of PID {}",
+                    target_pid
+                );
+            }
+            Err(e) => {
+                println!("[!] Failed to kill process {}: {}", target_pid, e);
+            }
+        }
+    } else {
+        println!("[!] Unsupported driver: {}", driver_file_name);
         return;
     }
 }

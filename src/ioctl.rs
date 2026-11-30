@@ -3,13 +3,13 @@ use std::path::{Path, PathBuf};
 use std::ptr::{null, null_mut};
 
 use crate::utils::{
-    open_sc_manager, open_service, start_service, stop_service, to_wide_chars, ScHandleGuard,
-    StartType,
+    ScHandleGuard, StartType, open_sc_manager, open_service, start_service, stop_service,
+    to_wide_chars,
 };
 use windows_sys::Win32::Foundation::{ERROR_SERVICE_EXISTS, GetLastError};
 use windows_sys::Win32::System::Services::{
-    ChangeServiceConfigW, CreateServiceW, DeleteService, SERVICE_ALL_ACCESS,
-    SERVICE_ERROR_NORMAL, SERVICE_KERNEL_DRIVER,
+    ChangeServiceConfigW, CreateServiceW, DeleteService, SERVICE_ALL_ACCESS, SERVICE_ERROR_NORMAL,
+    SERVICE_KERNEL_DRIVER,
 };
 
 /// Configuration for a legacy IOCTL kernel driver.
@@ -60,7 +60,7 @@ impl IoctlDriverManager {
         let sc_manager = open_sc_manager()?;
 
         unsafe {
-            let mut service = CreateServiceW(
+            let service = CreateServiceW(
                 sc_manager.0,
                 svc_name_w.as_ptr(),
                 disp_name_w.as_ptr(),
@@ -79,13 +79,10 @@ impl IoctlDriverManager {
             if service.is_null() {
                 let err = GetLastError();
                 if err == ERROR_SERVICE_EXISTS {
-                    service = open_service(sc_manager.0, &self.config.service_name)?.0;
-                    // Note: The guard returned by open_service will be dropped at the end of the scope,
-                    // so we temporarily extract the handle and wrap it again with ScHandleGuard.
-                    let service = ScHandleGuard(service);
+                    let existing_service = open_service(sc_manager.0, &self.config.service_name)?;
 
                     let ok = ChangeServiceConfigW(
-                        service.0,
+                        existing_service.0,
                         SERVICE_KERNEL_DRIVER,
                         self.config.start_type.into(),
                         SERVICE_ERROR_NORMAL,
