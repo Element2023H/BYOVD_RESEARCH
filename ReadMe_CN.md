@@ -2,33 +2,56 @@
 
 [English](ReadMe.md) | [简体中文](ReadMe_CN.md)
 
-BYOVD_RESEARCH 是一个面向 Windows 的 Rust 研究项目，用于研究与特定内核驱动的通信。项目包含驱动服务管理，以及通过 Minifilter 通信端口和设备 I/O 控制进行交互的客户端代码。
+**BYOVD_RESEARCH** 是一个面向 Windows 的 Rust 研究项目，用于研究与特定内核驱动的通信（Bring Your Own Vulnerable Driver 技术）。
 
-## 项目范围
+项目提供了驱动服务管理功能，以及基于 **Minifilter 通信端口** 和 **设备 I/O 控制（IOCTL）** 的客户端接口。
 
-源码展示了用户态 Rust 程序如何管理内核驱动服务、连接驱动接口、交换消息，并清理句柄和服务。仓库的 `drivers/` 目录包含 `FileLock`、`MonProcessEX`、`kvcore` 和 `usafe` 的示例驱动二进制文件。
+⚠️ **仅供研究使用** 
+— 本项目不是通用工具。当前实现支持通过内核驱动请求终止进程，可能导致数据丢失或系统不稳定。
+**严禁用于违法用途，违者自行承担法律责任**。
 
-这是一份研究代码，并非通用驱动管理工具。当前实现包含通过内核驱动请求终止进程的操作，可能造成数据丢失或系统不稳定。
+## 功能特性
 
-## 源码结构
+- 驱动服务的安装、启动、停止与清理
+- Minifilter 通信端口客户端
+- 设备 I/O 控制（IOCTL）客户端
+- 通过指定驱动实现进程终止
+- 纯 Rust 实现（2024 edition）
 
-| 路径 | 说明 |
-| --- | --- |
-| `src/main.rs` | 命令行入口和客户端选择 |
-| `src/minifilter.rs`、`src/filterport.rs` | Minifilter 服务生命周期管理与通信端口客户端 |
-| `src/ioctl.rs` | 设备 I/O 客户端使用的内核驱动服务管理 |
-| `src/filelock.rs`、`src/usafe.rs`、`src/kvcore.rs` | Minifilter 通信客户端 |
-| `src/monprocessex.rs` | 设备 I/O 客户端 |
-| `src/utils.rs` | Windows 服务及字符串转换辅助函数 |
-| `drivers/` | 仓库附带的驱动二进制文件 |
+## 支持的驱动
 
-## 平台与依赖
+| 驱动文件            | 类型                | 说明                         |
+|---------------------|---------------------|------------------------------|
+| `FileLock.sys`      | Minifilter          | 通过通信端口终止进程         |
+| `usafe.sys`         | Minifilter          | 通过通信端口终止进程         |
+| `kvcore.sys`        | Minifilter          | 通过通信端口终止进程         |
+| `MonProcessEX.sys`  | 设备 I/O（IOCTL）   | 通过 IOCTL 终止进程          |
 
+驱动二进制文件位于 `drivers/` 目录下。
+
+## 使用方法
+
+```powershell
+# 需要以管理员权限运行
+BYOVD_RESEARCH.exe <驱动名称> <PID>
+
+# 示例
+BYOVD_RESEARCH.exe usafe 1234
+BYOVD_RESEARCH.exe FileLock.sys 5678
+BYOVD_RESEARCH.exe MonProcessEX 9012
+```
+程序会自动完成以下操作：
+1.在可执行文件同目录查找对应驱动
+2.安装并启动驱动服务
+3.与驱动建立通信
+4.请求终止指定进程
+
+## 编译构建
+
+**环境要求：**
 - Windows
-- Rust 2024 edition
-- 依赖声明见 [`Cargo.toml`](Cargo.toml)，锁定版本见 [`Cargo.lock`](Cargo.lock)。
-
-安装 Rust 和 Cargo 后，可使用以下命令构建项目：
+- Rust（2024 edition）
+- 驱动相关操作需要管理员权限
 
 ```powershell
 cargo build --release

@@ -2,27 +2,54 @@
 
 [English](ReadMe.md) | [简体中文](ReadMe_CN.md)
 
-BYOVD_RESEARCH is a Windows-focused Rust research project for studying communication with selected kernel drivers. It includes driver-service management and client-side interfaces for both minifilter communication ports and device I/O control.
+**BYOVD_RESEARCH** is a Windows-focused Rust research project for studying communication with selected kernel drivers (Bring Your Own Vulnerable Driver techniques).
 
-## Project scope
+It provides driver service management and client-side interfaces for both **Minifilter communication ports** and **Device I/O Control (IOCTL)**.
 
-The source demonstrates how a user-mode Rust program manages kernel-driver services, connects to driver interfaces, exchanges messages, and cleans up handles and services. The repository includes sample driver binaries for `FileLock`, `MonProcessEX`, `kvcore`, and `usafe` in `drivers/`.
+> ⚠️ **Research only** 
+> — This is not a general-purpose tool. The current implementation can request process termination through kernel drivers, which may cause data loss or system instability.
 
-This is research code, not a general-purpose driver management tool. Its current implementation includes operations that can request termination of a process through a kernel driver. Such operations can cause data loss or system instability.
+## Features
 
-## Source layout
+- Driver service installation, start, stop and cleanup
+- Minifilter communication port clients
+- Device I/O Control (IOCTL) clients
+- Process termination via selected drivers
+- Written in pure Rust (edition 2024)
 
-| Path | Description |
-| --- | --- |
-| `src/main.rs` | Command-line entry point and client selection |
-| `src/minifilter.rs`, `src/filterport.rs` | Minifilter service lifecycle and communication-port client |
-| `src/ioctl.rs` | Kernel-driver service management for device I/O clients |
-| `src/filelock.rs`, `src/usafe.rs`, `src/kvcore.rs` | Minifilter communication clients |
-| `src/monprocessex.rs` | Device I/O client |
-| `src/utils.rs` | Windows service and string-conversion helpers |
-| `drivers/` | Driver binaries included with the repository |
+## Supported Drivers
 
-## Platform and dependencies
+| Driver              | Type                | Description                      |
+|---------------------|---------------------|----------------------------------|
+| `FileLock.sys`      | Minifilter          | Process termination via port     |
+| `usafe.sys`         | Minifilter          | Process termination via port     |
+| `kvcore.sys`        | Minifilter          | Process termination via port     |
+| `MonProcessEX.sys`  | Device I/O (IOCTL)  | Process termination via IOCTL    |
+
+Driver binaries are located in the `drivers/` directory.
+
+## Usage
+
+```powershell
+# Run as Administrator
+BYOVD_RESEARCH.exe <driver-name> <PID>
+
+# Examples
+BYOVD_RESEARCH.exe usafe 1234
+BYOVD_RESEARCH.exe FileLock.sys 5678
+BYOVD_RESEARCH.exe MonProcessEX 9012
+```
+
+The tool will automatically:
+1.Locate the driver next to the executable
+2.Install and start the corresponding service
+3.Communicate with the driver
+4.Request termination of the specified process
+
+
+## Build
+
+**Requirements:**
 
 - Windows
 - Rust 2024 edition
