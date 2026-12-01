@@ -43,6 +43,16 @@ BYOVD_RESEARCH.exe usafe 1234
 BYOVD_RESEARCH.exe FileLock.sys 5678
 BYOVD_RESEARCH.exe MonProcessEX 9012
 ```
+
+**Show**
+
+- Kill Pre
+![Kill pre](./pics/Kill%20Pre.png)
+
+- Kill Post
+![Kill Post](./pics/Kill%20Post.png)
+
+
 程序会自动完成以下操作：
 1.在可执行文件同目录查找对应驱动
 2.安装并启动驱动服务

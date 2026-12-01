@@ -46,6 +46,16 @@ BYOVD_RESEARCH.exe FileLock.sys 5678
 BYOVD_RESEARCH.exe MonProcessEX 9012
 ```
 
+**Show**
+
+- Kill Pre
+![Kill pre](./pics/Kill%20Pre.png)
+
+- Kill Post
+![Kill Post](./pics/Kill%20Post.png)
+
+
+
 The tool will automatically:
 1.Locate the driver next to the executable
 2.Install and start the corresponding service
