@@ -20,12 +20,12 @@
 
 ## 支持的驱动
 
-| 驱动文件            | 类型                | 说明                         |
-|---------------------|---------------------|------------------------------|
-| `FileLock.sys`      | Minifilter          | 通过通信端口终止进程         |
-| `usafe.sys`         | Minifilter          | 通过通信端口终止进程         |
-| `kvcore.sys`        | Minifilter          | 通过通信端口终止进程         |
-| `MonProcessEX.sys`  | 设备 I/O（IOCTL）   | 通过 IOCTL 终止进程          |
+| Driver              | Type                | Description                      | CVE |
+|:---:|:---:|:---:| :---: |
+| `FileLock.sys`      | Minifilter          | Process termination via port     | N/A|
+| `usafe.sys`         | Minifilter          | Process termination via port     | CVE-2026-142711 |
+| `kvcore.sys`        | Minifilter          | Process termination via port     | CVE-2026-19193|
+| `MonProcessEX.sys`  | Device I/O (IOCTL)  | Process termination via IOCTL    | N/A |
 
 驱动二进制文件位于 `drivers/` 目录下。
 
@@ -82,6 +82,8 @@ cargo build --release
 ## 友情链接
 
 - [UsingBYOVD](https://github.com/The-Sword-of-Constantine/UsingBYOVD)
+- [CVE-2026-142711](https://www.cve.org/CVERecord?id=CVE-2026-142711)
+- [CVE-2026-142711 POC](https://github.com/Element2023H/USafe-CVE-2026-142711)
 
 ## 许可证
 

@@ -22,12 +22,12 @@ It provides driver service management and client-side interfaces for both **Mini
 
 ## Supported Drivers
 
-| Driver              | Type                | Description                      |
-|---------------------|---------------------|----------------------------------|
-| `FileLock.sys`      | Minifilter          | Process termination via port     |
-| `usafe.sys`         | Minifilter          | Process termination via port     |
-| `kvcore.sys`        | Minifilter          | Process termination via port     |
-| `MonProcessEX.sys`  | Device I/O (IOCTL)  | Process termination via IOCTL    |
+| Driver              | Type                | Description                      | CVE |
+|:---:|:---:|:---:| :---: |
+| `FileLock.sys`      | Minifilter          | Process termination via port     | N/A|
+| `usafe.sys`         | Minifilter          | Process termination via port     | CVE-2026-142711 |
+| `kvcore.sys`        | Minifilter          | Process termination via port     | CVE-2026-19193|
+| `MonProcessEX.sys`  | Device I/O (IOCTL)  | Process termination via IOCTL    | N/A |
 
 Driver binaries are located in the `drivers/` directory.
 
@@ -89,6 +89,9 @@ The code uses Windows APIs for service control, registry configuration, minifilt
 ## Related project
 
 - [UsingBYOVD](https://github.com/The-Sword-of-Constantine/UsingBYOVD)
+- [CVE-2026-142711](https://www.cve.org/CVERecord?id=CVE-2026-142711)
+- [CVE-2026-142711 POC](https://github.com/Element2023H/USafe-CVE-2026-142711)
+
 
 ## License
 
