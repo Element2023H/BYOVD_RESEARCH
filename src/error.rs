@@ -21,9 +21,27 @@ pub enum DriverError {
 
     #[error("Port not connected")]
     PortNotConnected,
+
+    #[error("Unsupported driver: {0}")]
+    UnsupportedDriver(String),
+
+    #[error("Driver operation failed: {0}")]
+    Other(String),
 }
 
 pub type Result<T> = std::result::Result<T, DriverError>;
+
+impl From<String> for DriverError {
+    fn from(err: String) -> Self {
+        DriverError::Other(err)
+    }
+}
+
+impl From<&str> for DriverError {
+    fn from(err: &str) -> Self {
+        DriverError::Other(err.to_string())
+    }
+}
 
 impl From<DriverError> for std::io::Error {
     fn from(error: DriverError) -> Self {

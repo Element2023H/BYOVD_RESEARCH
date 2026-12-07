@@ -10,7 +10,7 @@ use windows::Win32::Storage::FileSystem::{
 use windows::Win32::System::IO::DeviceIoControl;
 use windows::core::w;
 
-pub struct MonProcessEX {
+pub struct MonProcessEXClient {
     manager: IoctlDriverManager,
     uninstalled: bool,
     h_device: HANDLE,
@@ -18,7 +18,7 @@ pub struct MonProcessEX {
 
 const IOCTL_KILL_PROCESS: u32 = 0x22400C;
 
-impl MonProcessEX {
+impl MonProcessEXClient {
     pub fn new(driver_path: impl AsRef<Path>) -> io::Result<Self> {
         let path = driver_path.as_ref();
         if !path.exists() {
@@ -126,7 +126,7 @@ impl MonProcessEX {
     }
 }
 
-impl Drop for MonProcessEX {
+impl Drop for MonProcessEXClient {
     fn drop(&mut self) {
         if !self.uninstalled {
             if let Err(e) = self.uninstall() {
