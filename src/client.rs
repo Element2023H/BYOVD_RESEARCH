@@ -31,6 +31,31 @@ pub trait DriverOperations {
             }
         }
     }
+
+    fn execute_kill_all(&self, target_pid: u32, process_name: String) {
+        match self.kill_process(target_pid) {
+            Ok(_) => {
+                println!(
+                    "[+] [{}] Successfully killed PID {} Process Name: {}",
+                    self.driver_name(),
+                    target_pid,
+                    process_name
+                );
+            }
+            Err(DriverError::MarkedForDeletion) => {
+                println!("[!] Service marked for deletion, please reboot first.");
+            }
+            Err(e) => {
+                println!(
+                    "[!] [{}] Failed to kill process {}: {} process name: {}",
+                    self.driver_name(),
+                    target_pid,
+                    process_name,
+                    e
+                );
+            }
+        }
+    }
 }
 
 macro_rules! impl_driver_ops {
@@ -51,7 +76,6 @@ impl_driver_ops!(MonProcessEXClient, "MonProcessEX");
 impl_driver_ops!(FileLockClient, "FileLockClient");
 impl_driver_ops!(KvCoreClient, "KvCoreClient");
 impl_driver_ops!(UsafeClient, "UsafeClient");
-
 
 pub fn create_driver_client<P: AsRef<Path>>(
     driver_file_name: &str,

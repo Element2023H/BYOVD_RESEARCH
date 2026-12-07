@@ -12,9 +12,11 @@ mod filterport;
 
 mod kvcore;
 mod client;
+mod process;
 
 use std::env;
 use crate::client::create_driver_client;
+use crate::process::{find_matching_processes};
 
 fn main() {
     let _ = crossterm::execute!(
@@ -78,18 +80,35 @@ fn main() {
             return;
         }
     };
-    if target_pid == 0 {
-        println!("[!] Invalid PID");
-        return;
-    }
+
+    // let Ok(killer) = create_driver_client(&driver_file_name, service_name, &driver_path) else {
+    //     println!("[!] Failed to create driver client for {}", driver_file_name);
+    //     return;
+    // };
+    // 
+    // match target_pid {
+    //     0 => {
+    //         if let Ok(process) = find_matching_processes() {
+    //             process.into_iter().for_each(|(pid, process)| killer.execute_kill_all(pid, process));
+    //         }
+    //     }
+    // 
+    //     pid if pid > 4 => killer.execute_kill(target_pid),
+    //     _ => println!("[!] Invalid PID {}", target_pid),
+    // }
 
     match create_driver_client(&driver_file_name, service_name, &driver_path) {
-        Ok(killer) => {
-            println!("[!] Created a new Killer");
-            killer.execute_kill(target_pid);
-        }
-        Err(_) => {
-            println!("[!] Failed to create new Killer");
-        }
+        Ok(killer) => match target_pid {
+            0 => find_matching_processes()
+                .into_iter()
+                .flatten() 
+                .for_each(|(pid, name)| killer.execute_kill_all(pid, name)),
+            pid if pid > 4 => killer.execute_kill(pid),
+            _ => {
+                println!("[!] Invalid PID {}", target_pid);
+            }
+        },
+        Err(e) => println!("[!] Failed to initialize driver client: {}", e),
     }
+
 }
