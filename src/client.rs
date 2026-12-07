@@ -1,8 +1,8 @@
 use crate::error::{DriverError, Result};
-use crate::filelock::*;
-use crate::kvcore::*;
-use crate::monprocessex::*;
-use crate::usafe::*;
+use crate::filelock::FileLockClient;
+use crate::kvcore::KvCoreClient;
+use crate::monprocessex::MonProcessEXClient;
+use crate::usafe::UsafeClient;
 use std::path::Path;
 
 pub trait DriverOperations {
