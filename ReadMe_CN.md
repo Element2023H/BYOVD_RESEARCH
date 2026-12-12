@@ -39,9 +39,9 @@
 BYOVD_RESEARCH.exe <驱动名称> <PID>
 
 # 示例
-BYOVD_RESEARCH.exe usafe 1234
+BYOVD_RESEARCH.exe usafe.sys 1234
 BYOVD_RESEARCH.exe FileLock.sys 5678
-BYOVD_RESEARCH.exe MonProcessEX 9012
+BYOVD_RESEARCH.exe MonProcessEX.sys 9012
 ```
 
 **Show**
