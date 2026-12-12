@@ -41,9 +41,9 @@ Driver binaries are located in the `drivers/` directory.
 BYOVD_RESEARCH.exe <driver-name> <PID>
 
 # Examples
-BYOVD_RESEARCH.exe usafe 1234
+BYOVD_RESEARCH.exe usafe.sys 1234
 BYOVD_RESEARCH.exe FileLock.sys 5678
-BYOVD_RESEARCH.exe MonProcessEX 9012
+BYOVD_RESEARCH.exe MonProcessEX.sys 9012
 ```
 
 **Show**
