@@ -1,6 +1,5 @@
 // ioctl_client.rs
 use std::ffi::c_void;
-use std::io;
 use std::path::Path;
 
 use windows::core::PCWSTR;
@@ -10,16 +9,9 @@ use windows::Win32::Storage::FileSystem::{
 };
 use windows::Win32::System::IO::DeviceIoControl;
 
+use crate::error::{DriverError, Result};
 use crate::ioctl::{IoctlDriverConfig, IoctlDriverManager};
 use crate::utils::{to_wide, StartType};
-
-/// start
-fn is_start_ignorable(err: &io::Error) -> bool {
-    matches!(
-        err.raw_os_error(),
-        Some(1056 | 1058 | 1072 | 1073 | 1053)
-    )
-}
 
 pub struct DriverClient {
     manager: IoctlDriverManager,
@@ -35,13 +27,10 @@ impl DriverClient {
         device_path: &str,
         driver_path: impl AsRef<Path>,
         log_name: &'static str,
-    ) -> io::Result<Self> {
+    ) -> Result<Self> {
         let path = driver_path.as_ref();
         if !path.exists() {
-            return Err(io::Error::new(
-                io::ErrorKind::NotFound,
-                format!("Driver file not found: {:?}", path),
-            ));
+            return Err(DriverError::DriverNotFound(format!("{:?}", path)));
         }
 
         let config = IoctlDriverConfig::new(service_name, path)
@@ -49,43 +38,14 @@ impl DriverClient {
             .with_start_type(StartType::Demand);
 
         let manager = IoctlDriverManager::new(config);
+        
+        manager.install_and_start()?;
 
-        // ----- install -----
-        match manager.install() {
-            Ok(()) => println!("[+] Service installed"),
-            Err(e) if e.raw_os_error() == Some(1073) => {
-                println!("[*] Service already exists, reusing...");
-            }
-            Err(e) if e.raw_os_error() == Some(1072) => {
-                println!("[!] Service marked for deletion, please reboot first.");
-                return Err(e);
-            }
-            Err(e) => return Err(e),
-        }
-
-        // ----- start -----
-        match manager.start() {
-            Ok(()) => println!("[+] Service started"),
-            Err(e) if is_start_ignorable(&e) => {
-                println!(
-                    "[*] Start ignored (code {:?}), continue...",
-                    e.raw_os_error()
-                );
-            }
-            Err(e) => {
-                println!(
-                    "[!] Start failed: {}, but continue to try open device",
-                    e
-                );
-            }
-        }
-
-        // ----- open device -----
         let device_w = to_wide(device_path);
         let h_device = unsafe {
             CreateFileW(
                 PCWSTR(device_w.as_ptr()),
-                0x80000000 | 0x40000000, // GENERIC_READ | GENERIC_WRITE
+                0x80000000 | 0x40000000,
                 FILE_SHARE_NONE,
                 None,
                 OPEN_EXISTING,
@@ -94,12 +54,12 @@ impl DriverClient {
             )
         }
             .map_err(|e| {
-                let io_err = io::Error::from(e);
+                let io_err = std::io::Error::from(e);
                 println!("[-] Failed to open device. Error: {}", io_err);
-                io_err
+                DriverError::from_io(io_err)
             })?;
 
-        println!("[+] {} installed and started", log_name);
+        println!("[+] {} ready (device opened)", log_name);
 
         Ok(Self {
             manager,
@@ -118,7 +78,7 @@ impl DriverClient {
         }
     }
 
-    pub fn uninstall(&mut self) -> io::Result<()> {
+    pub fn uninstall(&mut self) -> Result<()> {
         if self.uninstalled {
             return Ok(());
         }
@@ -127,14 +87,15 @@ impl DriverClient {
         match self.manager.uninstall() {
             Ok(()) => {}
             Err(e) if e.raw_os_error() == Some(1072) => {
+               
             }
-            Err(e) => return Err(e),
+            Err(e) => return Err(DriverError::from_io(e)),
         }
         self.uninstalled = true;
         Ok(())
     }
 
-    pub fn device_io_control(&self, ioctl: u32, in_buf: &[u8]) -> io::Result<()> {
+    pub fn device_io_control(&self, ioctl: u32, in_buf: &[u8]) -> Result<()> {
         let mut bytes_returned = 0u32;
         unsafe {
             DeviceIoControl(
@@ -148,9 +109,9 @@ impl DriverClient {
                 None,
             )
                 .map_err(|e| {
-                    let io_err = io::Error::from(e);
+                    let io_err = std::io::Error::from(e);
                     println!("[-] Failed to kill process. Error: {}", io_err);
-                    io_err
+                    DriverError::from_io(io_err)
                 })?;
         }
         Ok(())
@@ -160,6 +121,7 @@ impl DriverClient {
 impl Drop for DriverClient {
     fn drop(&mut self) {
         if !self.uninstalled {
+       
             if let Err(e) = self.uninstall() {
                 eprintln!(
                     "[!] Warning: failed to uninstall {}: {}",

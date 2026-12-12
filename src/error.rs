@@ -47,11 +47,32 @@ impl From<DriverError> for std::io::Error {
     fn from(error: DriverError) -> Self {
         match error {
             DriverError::Io(error) => error,
-            DriverError::Windows(error) => std::io::Error::from_raw_os_error(error.code().0),
-            DriverError::MarkedForDeletion => {
-                std::io::Error::new(std::io::ErrorKind::Other, "Service marked for deletion")
+            DriverError::Windows(error) => {
+                std::io::Error::from_raw_os_error(error.code().0)
             }
+            DriverError::MarkedForDeletion => std::io::Error::new(
+                std::io::ErrorKind::Other,
+                "Service marked for deletion",
+            ),
             other => std::io::Error::new(std::io::ErrorKind::Other, other.to_string()),
+        }
+    }
+}
+
+impl DriverError {
+    pub fn from_io(err: std::io::Error) -> Self {
+        if err.raw_os_error() == Some(1072) {
+            DriverError::MarkedForDeletion
+        } else {
+            DriverError::Io(err)
+        }
+    }
+
+    pub fn from_win(err: WinError) -> Self {
+        if err.code().0 as u32 == 1072 {
+            DriverError::MarkedForDeletion
+        } else {
+            DriverError::Windows(err)
         }
     }
 }
