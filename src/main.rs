@@ -13,6 +13,8 @@ mod filterport;
 mod kvcore;
 mod client;
 mod process;
+mod rcflctrl;
+mod ioctl_client;
 
 use std::env;
 use crate::client::create_driver_client;
